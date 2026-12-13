@@ -32,15 +32,59 @@ SKIP = {'.ds_store', 'thumbs.db', 'desktop.ini'}
 # ---------------------------------------------------------------- helpers
 def norm(p): return os.path.normcase(os.path.abspath(p))
 
+def _drive_letters():
+    try:
+        import ctypes
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+        return [d for i, d in enumerate(string.ascii_uppercase) if mask >> i & 1]
+    except Exception: return list(string.ascii_uppercase)
+
 def usb_roots():
     """Every drive that has a TeslaCam folder (the Tesla USB)."""
     out = []
-    for d in string.ascii_uppercase:
+    for d in _drive_letters():
         p = f'{d}:\\TeslaCam'
         try:
             if os.path.isdir(p): out.append(p)
         except OSError: pass
     return out
+
+def _volume_label(drive):
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(261)
+        if ctypes.windll.kernel32.GetVolumeInformationW(f'{drive}\\', buf, 261, None, None, None, None, 0): return buf.value
+    except Exception: pass
+    return ''
+
+def drive_status():
+    """Quick look at each connected Tesla drive (no deep scan): label, space, event counts, newest event."""
+    out = []
+    for root in usb_roots():
+        drive = root[:2]
+        info = {'root': root, 'drive': drive, 'label': _volume_label(drive), 'saved': 0, 'sentry': 0, 'newest': None}
+        try:
+            du = shutil.disk_usage(drive + '\\'); info['total'], info['free'] = du.total, du.free
+        except OSError: pass
+        for kind, key in (('SavedClips', 'saved'), ('SentryClips', 'sentry')):
+            try:
+                names = [n for n in os.listdir(os.path.join(root, kind)) if re.match(r'\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$', n)]
+                info[key] = len(names)
+                if names: info['newest'] = max(info['newest'] or '', max(names))
+            except OSError: pass
+        out.append(info)
+    return out
+
+def eject_drive(drive):
+    """Safely remove a Tesla drive (same as 'Eject' in File Explorer)."""
+    if not re.fullmatch(r'[A-Z]:', drive or '') or f'{drive}\\TeslaCam' not in usb_roots():
+        raise ValueError('Not a connected Tesla drive')
+    ps = f"(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{drive}').InvokeVerb('Eject')"
+    subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', ps], timeout=30, creationflags=0x08000000)
+    for _ in range(20):
+        if not os.path.isdir(f'{drive}\\TeslaCam'): return True
+        time.sleep(0.5)
+    raise RuntimeError(f'Windows did not eject {drive}. Close anything using the drive (videos playing, Explorer windows) and try again.')
 
 def allowed_read(p):
     p = norm(p)
@@ -316,7 +360,8 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
             elif u.path == '/api/library': self.send_json({'library': LIBRARY, 'events': scan_library()})
-            elif u.path == '/api/usb': self.send_json({'roots': usb_roots(), 'events': scan_usb()})
+            elif u.path == '/api/drives': self.send_json(drive_status())
+            elif u.path == '/api/usb':self.send_json({'roots': usb_roots(), 'events': scan_usb()})
             elif u.path == '/api/ping':
                 global LAST_PING; LAST_PING = time.time(); self.send_json({'ok': True})
             elif u.path == '/api/jobs': self.send_json([{k: v for k, v in j.items() if not k.startswith('_')} for j in JOBS.values()])
@@ -367,6 +412,8 @@ class H(BaseHTTPRequestHandler):
                 IMPORT_SOURCES.add(src)
                 job = start_import(src, body.get('name') or os.path.basename(src.rstrip('\\/')))
                 self.send_json(job)
+            elif u == '/api/eject':
+                self.send_json({'ok': eject_drive(body.get('drive'))})
             elif u == '/api/export':
                 out_dir = body.get('outDir') or os.path.join(LIBRARY, 'Exports')
                 self.send_json(start_export(body['segs'], out_dir, body.get('title') or 'Export',

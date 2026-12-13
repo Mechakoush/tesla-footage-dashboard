@@ -24,7 +24,9 @@
   button.del { color: var(--red); border-color: #f0c4c0; }
   button.del:hover { background: var(--red); color: #fff; border-color: var(--red); }
   button:disabled { opacity: .5; cursor: default; }
-  main { height: calc(100% - 52px); }
+  body { display: flex; flex-direction: column; }
+  header { flex: none; }
+  main { flex: 1; min-height: 0; }
   .view { display: none; height: 100%; }
   .view.on { display: flex; }
 
@@ -119,6 +121,13 @@
 
   #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 2100; cursor: zoom-out; }
   #lightbox img { max-width: 94%; max-height: 94%; }
+  #driveBar { display: none; align-items: center; gap: 10px; padding: 8px 16px; background: #e8f5e9; border-bottom: 1px solid #b7dfba; font-size: 14px; color: #1d2330; }
+  #driveBar.gone { background: #fff4e5; border-color: #f3d19c; }
+  #driveBar .sp { flex: 1; }
+  #driveBar button { font-size: 13px; }
+  .tab .badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; background: #2e9e48; color: #fff; font-size: 11px; line-height: 17px; vertical-align: 1px; }
+  .usbhead { padding: 10px 12px; border-bottom: 1px solid var(--line); background: #f6fbf6; font-size: 13px; }
+  .usbhead .bar { margin-top: 5px; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 14px; display: none; z-index: 3000; }
 </style>
 </head>
@@ -127,13 +136,14 @@
   <h1>🚗 Tesla Footage</h1>
   <div class="tabs">
     <div class="tab on" data-v="vLib">Library (D:)</div>
-    <div class="tab" data-v="vUsb">Tesla USB</div>
+    <div class="tab" data-v="vUsb">Tesla USB<span class="badge" id="usbBadge" style="display:none"></span></div>
     <div class="tab" data-v="vImport">Import</div>
   </div>
   <span class="sp"></span>
   <span class="lib" id="libPath"></span>
   <button id="refresh" title="Rescan">⟳ Refresh</button>
 </header>
+<div id="driveBar"><span id="driveMsg"></span><span class="sp"></span><span id="driveBtns"></span><button id="driveX" title="Hide">✕</button></div>
 <main>
   <section class="view on" id="vLib">
     <div id="libList"></div>
@@ -318,7 +328,10 @@ async function loadUsb() {
   side.innerHTML = '<div class="empty">Scanning the Tesla USB…</div>';
   let r; try { r = await api('/api/usb'); } catch (e) { side.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   USB = r.events;
-  if (!r.roots.length) { side.innerHTML = '<div class="empty">No Tesla USB found.<br>Plug it in and press ⟳ Refresh.</div>'; return; }
+  if (!r.roots.length) {
+    if (usbMap) usbMap.eachLayer(l => { if (l instanceof L.CircleMarker) usbMap.removeLayer(l); });
+    side.innerHTML = '<div class="empty">No Tesla drive connected.<br>Plug it in and it will show up here by itself.</div>'; return;
+  }
   if (!usbMap) {
     usbMap = L.map('usbMap');
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles &copy; Esri' }).addTo(usbMap);
@@ -335,7 +348,10 @@ async function loadUsb() {
   });
   if (withLoc.length) usbMap.fitBounds(L.latLngBounds(withLoc.map(e => [+e.meta.est_lat, +e.meta.est_lon])), { padding: [30, 30] });
   const hide = new Set(['object']);   // hide "person nearby" from the list by default (still on the map)
-  side.innerHTML = `<div class="filters"><div class="muted" style="margin-bottom:6px">${USB.length} events on ${r.roots.join(', ')} · ticked types show in the list</div>${REASONS.filter(x => counts[x.key]).map(x => `<label><input type="checkbox" data-f="${x.key}" ${hide.has(x.key) ? '' : 'checked'}><span class="dot" style="background:${x.color}"></span>${x.label}<span class="cnt">${counts[x.key]}</span></label>`).join('')}</div><div id="ulist"></div>`;
+  side.innerHTML = DRIVES.map(d => `<div class="usbhead">💾 <b>${esc(d.label || 'Tesla drive')} (${d.drive})</b> · ${MB(d.total - d.free)} used of ${MB(d.total)}
+      <button class="mini" data-eject="${d.drive}" style="float:right">⏏ Eject</button>
+      <div class="bar"><i style="width:${Math.round((d.total - d.free) / d.total * 100)}%"></i></div></div>`).join('') +
+    `<div class="filters"><div class="muted" style="margin-bottom:6px">${USB.length} events on ${r.roots.join(', ')} · ticked types show in the list</div>${REASONS.filter(x => counts[x.key]).map(x => `<label><input type="checkbox" data-f="${x.key}" ${hide.has(x.key) ? '' : 'checked'}><span class="dot" style="background:${x.color}"></span>${x.label}<span class="cnt">${counts[x.key]}</span></label>`).join('')}</div><div id="ulist"></div>`;
   const draw = () => {
     const on = new Set([...side.querySelectorAll('[data-f]')].filter(c => c.checked).map(c => c.dataset.f));
     REASONS.forEach(x => on.has(x.key) || x.key === 'object' ? usbMap.addLayer(layers[x.key]) : usbMap.removeLayer(layers[x.key]));
@@ -360,7 +376,52 @@ function usbName(e) {
   const where = e.meta.street || e.meta.city || '';
   return `${ds} ${R}${where ? ' - ' + where : ''}`;
 }
+// ---- live Tesla drive detection: checks every 3 s for a drive with a TeslaCam folder
+let DRIVES = [], driveSig = null, driveHidden = false;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+async function checkDrives() {
+  let d; try { d = await (await fetch('/api/drives')).json(); } catch { return setTimeout(checkDrives, 5000); }
+  const sig = d.map(x => x.root).join('|');
+  if (driveSig !== null && sig !== driveSig) {
+    const added = d.filter(x => !DRIVES.some(o => o.root === x.root)), removed = DRIVES.filter(o => !d.some(x => x.root === o.root));
+    DRIVES = d; driveHidden = false;
+    if (added.length) showDriveBar('on', added[0]); else if (removed.length) showDriveBar('gone', removed[0]);
+    usbLoaded = false; if ($('#vUsb').classList.contains('on')) loadUsb();
+  } else if (driveSig === null) { DRIVES = d; if (d.length) showDriveBar('on', d[0]); }
+  else DRIVES = d;
+  driveSig = sig;
+  const b = $('#usbBadge'); b.style.display = d.length ? '' : 'none'; b.textContent = d.map(x => x.drive).join(' ');
+  b.title = d.length ? 'Tesla drive connected' : '';
+  setTimeout(checkDrives, 3000);
+}
+function showDriveBar(state, d) {
+  const bar = $('#driveBar'); if (driveHidden) return;
+  bar.classList.toggle('gone', state === 'gone');
+  if (state === 'gone') {
+    $('#driveMsg').innerHTML = `⏏ Tesla drive <b>${esc(d.label || '')} (${d.drive})</b> was removed.`;
+    $('#driveBtns').innerHTML = '';
+  } else {
+    const newest = d.newest ? fmtD(segDate(d.newest)) : 'no saved events';
+    $('#driveMsg').innerHTML = `💾 Tesla drive connected: <b>${esc(d.label || 'Tesla drive')} (${d.drive})</b> · ${plural(d.saved, 'saved event')}, ${plural(d.sentry, 'Sentry event')} · newest ${newest}`;
+    $('#driveBtns').innerHTML = `<button class="pri" id="driveOpen">Open Tesla USB</button> <button data-eject="${d.drive}">⏏ Eject</button>`;
+    $('#driveOpen').onclick = () => { document.querySelector('.tab[data-v="vUsb"]').click(); };
+  }
+  bar.style.display = 'flex';
+  if (state === 'gone') setTimeout(() => { if (bar.classList.contains('gone')) bar.style.display = 'none'; }, 8000);
+}
+$('#driveX').onclick = () => { driveHidden = true; $('#driveBar').style.display = 'none'; };
+checkDrives();
+
 document.addEventListener('click', async ev => {
+  const ej = ev.target.closest('[data-eject]');
+  if (ej) {
+    const drive = ej.dataset.eject;
+    if (P.style.display === 'flex') closePlayer();            // let go of any open video files
+    ej.disabled = true; ej.textContent = 'Ejecting…';
+    try { await api('/api/eject', { drive }); toast(`✅ ${drive} ejected. It's safe to unplug the drive.`, 6000); }
+    catch (e) { alert(e.message); ej.disabled = false; ej.textContent = '⏏ Eject'; }
+    return;
+  }
   const pl = ev.target.closest('[data-uplay]'), im = ev.target.closest('[data-uimp]'), dl = ev.target.closest('[data-udel]');
   if (pl) { const e = usbByPath(pl.dataset.uplay); openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')), segs: e.segments, eventTs: e.meta.timestamp, outDir: LIBRARY + '\\Exports', exportTitle: usbName(e), onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true); }
   if (im) {
