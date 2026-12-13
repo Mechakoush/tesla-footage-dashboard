@@ -110,6 +110,9 @@
   #player.float #bexp::before { content: '⤓'; font-size: 13px; }
   #player.float #bdelseg::before { content: '🗑'; font-size: 13px; }
   #player.float #clock { font-size: 12px; }
+  #player.float #bmarkA, #player.float #bmarkB { font-size: 0 !important; }
+  #player.float #bmarkA::before { content: '⟦'; font-size: 13px; }
+  #player.float #bmarkB::before { content: '⟧'; font-size: 13px; }
   #player.dragging { opacity: .85; transition: none; }
   #player.snapping { transition: left .15s, top .15s; }
   #snapHint { position: fixed; border: 2px dashed #5b8def; background: rgba(91,141,239,.12); border-radius: 10px; pointer-events: none; display: none; z-index: 1490; }
@@ -238,6 +241,14 @@
   .uitem .acts button { height: 28px; min-width: 28px; padding: 0 8px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
   .uitem .acts [data-uimp] { min-width: 82px !important; }
   .dot { width: 10px; height: 10px; border-width: 2px; box-shadow: none; }
+  .selbar { display: none; align-items: center; gap: 8px; position: sticky; top: -26px; z-index: 3; margin: 0 0 8px; padding: 9px 12px;
+            background: #2a1b1b; border: 1px solid #5a2a27; border-radius: 10px; font-size: 13px; }
+  .selbar .sp { flex: 1; }
+  table.segs tr.picked td { background: #2b1f24 !important; }
+  table.segs tr[data-row] { cursor: pointer; }
+  .segck, #segAll { accent-color: #ff6b5f; width: 15px; height: 15px; cursor: pointer; }
+  .tseg.picked { background: #ff6b5f !important; }
+  #pSel { display: none; align-items: center; gap: 8px; font-size: 12.5px; background: #2a1b1b; border: 1px solid #5a2a27; border-radius: 8px; padding: 4px 6px 4px 10px; }
   .cmt { font-size: 12px; color: #d9c48a; margin-top: 3px; }
   .libmonth { align-items: baseline; }
   .dlgbox input[type=text] { width: 100%; padding: 8px 10px; border-radius: 8px; font: inherit; margin-top: 4px; }
@@ -328,7 +339,7 @@
   <div id="grid"></div>
   <div id="pbar">
     <div id="tl"><div id="tlTrack"><div id="tlSegs"></div></div><div id="tlHead"></div><div id="tlHover"></div></div>
-    <div id="tlLbl"><span id="tlStart"></span><span>bars = recorded clips · gaps = not recorded by the car · red = event</span><span id="tlEnd"></span></div>
+    <div id="tlLbl"><span id="tlStart"></span><span>bars = clips · gaps = not recorded · red line = event · Ctrl-click / Shift-click bars to select clips</span><span id="tlEnd"></span></div>
     <div id="ctrls">
       <button id="bprev" title="Previous clip">⏮</button>
       <button id="bback">−5s</button>
@@ -340,6 +351,9 @@
       <button id="bev" title="Jump to event moment">⚑ Event</button>
       <span id="clock"></span>
       <span class="sp"></span>
+      <button id="bmarkA" title="Select from the clip playing now (I)">⟦ Mark start</button>
+      <button id="bmarkB" title="Select up to the clip playing now (O)">Mark end ⟧</button>
+      <span id="pSel"><span id="pSelTxt"></span><button id="pSelClear" title="Clear selection">✕</button><button class="del" id="pSelDel">🗑 Delete selected</button></span>
       <button id="pimp" class="pri" style="display:none">⤓ Import</button>
       <button id="bexp" title="Join clips into continuous video files">⤓ Export video</button>
       <button class="del" id="bdelseg" title="Delete this 1-minute clip (all cameras)">🗑 Delete this clip</button>
@@ -468,8 +482,9 @@ function showLib(ev) {
       <button class="del" id="dDel">🗑 Delete whole event</button>
     </div>
     ${ev.segments.length ? `<h3>Clips (each is 1 minute, all cameras)</h3>
-    <table class="segs"><tr><th>Start</th><th>Folder</th><th>Cameras</th><th>Size</th><th></th></tr>
-    ${ev.segments.map((s, i) => { const f = flagged(s); return `<tr class="${f ? 'flag' : ''}"><td>${fmtT(segDate(s.start))}${f ? ` <b style="color:#d92d20">⚑ ${reasonOf(f.m.reason).label}</b>` : ''}</td><td class="muted">${esc(s.sub || '—')}</td><td>${Object.keys(s.cams).length}</td><td>${MB(s.size)}</td>
+    <div class="selbar" id="segSel"><span id="segSelTxt"></span><span class="sp"></span><button id="segSelClear">Clear</button><button class="del" id="segSelDel">🗑 Delete selected</button></div>
+    <table class="segs"><tr><th style="width:34px"><input type="checkbox" id="segAll" title="Select all"></th><th>Start</th><th>Folder</th><th>Cameras</th><th>Size</th><th></th></tr>
+    ${ev.segments.map((s, i) => { const f = flagged(s); return `<tr class="${f ? 'flag' : ''}" data-row="${i}"><td><input type="checkbox" class="segck" data-i="${i}"></td><td>${fmtT(segDate(s.start))}${f ? ` <b style="color:#d92d20">⚑ ${reasonOf(f.m.reason).label}</b>` : ''}</td><td class="muted">${esc(s.sub || '—')}</td><td>${Object.keys(s.cams).length}</td><td>${MB(s.size)}</td>
       <td style="text-align:right;white-space:nowrap"><button data-play="${i}">▶</button> <button class="del" data-dseg="${i}">🗑</button></td></tr>`; }).join('')}
     </table>` : ''}
     ${ev.videos.length ? `<h3>Other videos</h3><ul class="files">${ev.videos.map((v, i) => `<li><a href="${media(v.path)}" target="_blank">${esc(v.name)}</a> <span class="muted">${MB(v.size)}</span> <button class="del" data-dvid="${i}" style="padding:1px 6px">🗑</button></li>`).join('')}</ul>` : ''}
@@ -480,6 +495,34 @@ function showLib(ev) {
   $('#dDel').onclick = async () => { if (await del([ev.path], `the whole event "${ev.name}" (${MB(ev.size)})`)) loadLib(); };
   D.querySelectorAll('[data-play]').forEach(b => b.onclick = () => openPlayer(libToPlayer(ev), +b.dataset.play, 0, true));
   D.querySelectorAll('[data-dseg]').forEach(b => b.onclick = async () => { const s = ev.segments[+b.dataset.dseg]; if (await del(Object.values(s.cams), `the ${fmtT(segDate(s.start))} clip`)) loadLib(ev.path); });
+  // ---- multi-select: tick boxes, Shift-click for a range, then delete them together
+  const cks = [...D.querySelectorAll('.segck')]; let lastCk = null;
+  const refreshSel = () => {
+    const sel = cks.filter(c => c.checked).map(c => ev.segments[+c.dataset.i]);
+    D.querySelectorAll('tr[data-row]').forEach(tr => tr.classList.toggle('picked', cks[+tr.dataset.row].checked));
+    const bar = $('#segSel'); if (!bar) return;
+    bar.style.display = sel.length ? 'flex' : 'none';
+    $('#segSelTxt').innerHTML = `<b>${plural(sel.length, 'clip')}</b> selected · ${MB(sel.reduce((t, s) => t + s.size, 0))}` +
+      (sel.length ? ` · ${fmtT(segDate(sel[0].start))} → ${fmtT(segDate(sel[sel.length - 1].start))}` : '');
+    const all = $('#segAll'); if (all) { all.checked = sel.length === cks.length; all.indeterminate = sel.length > 0 && sel.length < cks.length; }
+  };
+  const pick = (i, val, shift) => {                    // set row i (or the range from the last one, with Shift)
+    if (shift && lastCk !== null) { const [a, b] = [Math.min(lastCk, i), Math.max(lastCk, i)]; for (let k = a; k <= b; k++) cks[k].checked = val; }
+    else cks[i].checked = val;
+    lastCk = i; refreshSel();
+  };
+  cks.forEach(c => c.addEventListener('click', e2 => pick(+c.dataset.i, c.checked, e2.shiftKey)));
+  D.querySelectorAll('tr[data-row]').forEach(tr => tr.addEventListener('click', e2 => {      // click anywhere on the row
+    if (e2.target.closest('button, input, a')) return;
+    const i = +tr.dataset.row; pick(i, !cks[i].checked, e2.shiftKey);
+  }));
+  if ($('#segAll')) $('#segAll').onclick = () => { cks.forEach(c => c.checked = $('#segAll').checked); refreshSel(); };
+  if ($('#segSelClear')) $('#segSelClear').onclick = () => { cks.forEach(c => c.checked = false); refreshSel(); };
+  if ($('#segSelDel')) $('#segSelDel').onclick = async () => {
+    const sel = cks.filter(c => c.checked).map(c => ev.segments[+c.dataset.i]);
+    if (sel.length && await del(sel.flatMap(s => Object.values(s.cams)), `${plural(sel.length, 'clip')} (${MB(sel.reduce((t, s) => t + s.size, 0))}, all cameras)`)) loadLib(ev.path);
+  };
+  refreshSel();
   const one = (sel, arr, label) => D.querySelectorAll(sel).forEach(b => b.onclick = async ev2 => { ev2.stopPropagation(); const it = arr[+Object.values(b.dataset)[0]]; if (await del([it.path], `"${it.name}"`)) loadLib(ev.path); });
   one('[data-dvid]', ev.videos); one('[data-dph]', ev.photos); one('[data-doth]', ev.others);
   D.querySelectorAll('img[data-big]').forEach(i => i.onclick = () => { $('#lightbox img').src = i.dataset.big; $('#lightbox').style.display = 'flex'; });
@@ -804,7 +847,7 @@ const optLabel = (s, i) => `Clip ${i + 1}/${cur.segs.length} · ${fmtT(segDate(s
 function layout() {
   const L = cur.segs.length - 1;
   T0 = sMs(0); T1 = Math.max(sMs(L) + sDur(L) * 1000, T0 + 1000);
-  tlSegs.innerHTML = cur.segs.map((s, i) => `<div class="tseg${i === A().seg ? ' on' : ''}" style="left:${pct(sMs(i))}%;width:${Math.max(pct(sMs(i) + sDur(i) * 1000) - pct(sMs(i)), 0.2)}%"></div>`).join('') +
+  tlSegs.innerHTML = cur.segs.map((s, i) => `<div class="tseg${i === A().seg ? ' on' : ''}${PSEL.has(i) ? ' picked' : ''}" style="left:${pct(sMs(i))}%;width:${Math.max(pct(sMs(i) + sDur(i) * 1000) - pct(sMs(i)), 0.2)}%"></div>`).join('') +
     (cur.eventTimes || []).map(t => `<div class="tev" style="left:${pct(t)}%" title="Event at ${fmtT(new Date(t))}"></div>`).join('');
   $('#tlStart').textContent = fmtT(new Date(T0)); $('#tlEnd').textContent = fmtT(new Date(T1));
 }
@@ -876,7 +919,40 @@ function seekWall(ms) {
   else goto(i, off);
 }
 const msAt = e => { const r = tl.getBoundingClientRect(); return T0 + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (T1 - T0); };
-tl.addEventListener('mousedown', e => { dragging = true; tlHead.style.left = pct(msAt(e)) + '%'; });
+// ---- clip selection in the player: Ctrl-click / Shift-click the timeline, or Mark start / Mark end
+const PSEL = new Set(); let pselLast = null, markA = null;
+const segAt = ms => { let i = 0; cur.segs.forEach((s, k) => { if (sMs(k) <= ms) i = k; }); return i; };
+function setPSel(a, b) { PSEL.clear(); for (let k = Math.min(a, b); k <= Math.max(a, b); k++) PSEL.add(k); pselLast = b; showPSel(); }
+function showPSel() {
+  const sel = [...PSEL].sort((a, b) => a - b).map(i => cur.segs[i]).filter(Boolean);
+  $('#pSel').style.display = sel.length ? 'inline-flex' : 'none';
+  $('#pSelTxt').innerHTML = sel.length ? `<b>${plural(sel.length, 'clip')}</b> · ${MB(sel.reduce((t, s) => t + (s.size || 0), 0))} · ${fmtT(segDate(sel[0].start))}–${fmtT(new Date(segDate(sel[sel.length - 1].start).getTime() + 60000))}` : '';
+  layout();
+}
+$('#bmarkA').onclick = () => { markA = A().seg; setPSel(markA, markA); toast('Start marked. Play or skip ahead, then press Mark end.'); };
+$('#bmarkB').onclick = () => { setPSel(markA ?? A().seg, A().seg); };
+$('#pSelClear').onclick = () => { PSEL.clear(); markA = null; showPSel(); };
+$('#pSelDel').onclick = async () => {
+  const idx = [...PSEL].sort((a, b) => a - b); if (!idx.length) return;
+  const sel = idx.map(i => cur.segs[i]), keepAt = idx[0];
+  const wasPlaying = playing; pauseAll(); decks.forEach(releaseDeck);          // let go of the files first
+  if (await del(sel.flatMap(s => Object.values(s.cams)), `${plural(sel.length, 'clip')} (${fmtT(segDate(sel[0].start))} → ${fmtT(segDate(sel[sel.length - 1].start))}, all cameras)`)) {
+    idx.reverse().forEach(i => { cur.segs.splice(i, 1); durs.splice(i, 1); });
+    PSEL.clear(); markA = null; if (cur.onDeleted) cur.onDeleted();
+    if (!cur.segs.length) return closePlayer();
+    segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">${optLabel(s, i)}</option>`).join('');
+    showPSel(); setPlaying(wasPlaying); goto(Math.min(keepAt, cur.segs.length - 1));
+  } else { setPlaying(wasPlaying); goto(A().seg >= 0 ? A().seg : keepAt); }
+};
+tl.addEventListener('mousedown', e => {
+  if (e.ctrlKey || e.metaKey || e.shiftKey) {                 // select instead of seek
+    const i = segAt(msAt(e));
+    if (e.shiftKey && pselLast !== null) { const a = pselLast; PSEL.clear(); for (let k = Math.min(a, i); k <= Math.max(a, i); k++) PSEL.add(k); }
+    else { PSEL.has(i) ? PSEL.delete(i) : PSEL.add(i); pselLast = i; }
+    showPSel(); e.preventDefault(); return;
+  }
+  dragging = true; tlHead.style.left = pct(msAt(e)) + '%';
+});
 window.addEventListener('mousemove', e => {
   if (P.style.display !== 'flex') return;
   const r = tl.getBoundingClientRect();
@@ -892,6 +968,7 @@ function openPlayer(item, idx, at, autoplay) {
   if (!cur.segs.length) return alert('No Tesla clips in this event.');
   if (!cur.eventTimes) cur.eventTimes = cur.eventTs ? [new Date(cur.eventTs).getTime()] : [];
   durs = cur.segs.map(() => null); decks.forEach(releaseDeck); active = 0;
+  PSEL.clear(); pselLast = null; markA = null; $('#pSel').style.display = 'none';
   $('#ptitle').innerHTML = `<b>${esc(item.title)}</b>`;
   segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">${optLabel(s, i)}</option>`).join('');
   $('#bev').style.display = cur.eventTimes.length ? '' : 'none';
@@ -1039,6 +1116,9 @@ document.addEventListener('keydown', ev => {
   else if (ev.key === ' ') { ev.preventDefault(); playing ? pauseAll() : playAll(); }
   else if (ev.key === 'ArrowLeft') seekWall(curWall() - 5000);
   else if (ev.key === 'ArrowRight') seekWall(curWall() + 5000);
+  else if (ev.key === 'i' || ev.key === 'I') $('#bmarkA').click();
+  else if (ev.key === 'o' || ev.key === 'O') $('#bmarkB').click();
+  else if (ev.key === 'Delete' && PSEL.size) $('#pSelDel').click();
   else if (ev.key === 'ArrowUp') $('#bprev').click();
   else if (ev.key === 'ArrowDown') $('#bnext').click();
 });

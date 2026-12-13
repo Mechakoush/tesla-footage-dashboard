@@ -181,7 +181,7 @@ def scan_event_folder(path, name=None):
             elif f.lower() == NOTES.lower() and root == path:
                 try:
                     with open(full, encoding='utf-8-sig') as fh: txt = fh.read()
-                    m2 = re.search(r'^Comment:\s*(.*)$', txt, re.M); comment = m2.group(1).strip() if m2 else txt.strip()[:300]
+                    m2 = re.search(r'^Comment:[ \t]*(.*)$', txt, re.M); comment = m2.group(1).strip() if m2 else txt.strip()[:300]
                 except OSError: comment = ''
                 others.append({'path': full, 'name': f, 'size': sz})
             elif ext in PHOTO_EXT: photos.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
