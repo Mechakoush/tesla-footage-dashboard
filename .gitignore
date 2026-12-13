@@ -19,3 +19,4 @@ bin/
 *.log
 *.exe.old
 .instance.json
+.thumbs/

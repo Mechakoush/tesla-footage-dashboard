@@ -3,7 +3,7 @@
 Run:  python server.py        then open http://127.0.0.1:8765
 Only listens on this PC (127.0.0.1). Library folder = the folder above this one.
 """
-import json, os, re, secrets, shutil, string, subprocess, sys, threading, time, uuid
+import hashlib, json, os, re, secrets, shutil, string, subprocess, sys, threading, time, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -312,6 +312,36 @@ def start_import(src, name, date=None, comment='', separate=False, grid=False, o
     return job
 
 # ---------------------------------------------------------------- exports (ffmpeg)
+# ---- small cached photo thumbnails, so a grid of 12-megapixel photos scrolls smoothly
+THUMB_DIR = os.path.join(HERE, '.thumbs')
+THUMB_LOCK = threading.Semaphore(3)
+def make_thumb(p, width=480):
+    st = os.stat(p)
+    key = hashlib.sha1(f'{os.path.normcase(p)}|{st.st_size}|{st.st_mtime_ns}|{width}'.encode()).hexdigest()
+    out = os.path.join(THUMB_DIR, key + '.jpg')
+    if os.path.exists(out): return out
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    tmp = out + f'.{threading.get_ident()}.tmp'
+    with THUMB_LOCK:
+        if os.path.exists(out): return out
+        try:
+            from PIL import Image, ImageOps
+            with Image.open(p) as im:
+                im.draft('RGB', (width * 2, width * 2))           # fast JPEG decode at reduced size
+                im = ImageOps.exif_transpose(im).convert('RGB')    # keep phone photos the right way up
+                im.thumbnail((width, width * 2))
+                im.save(tmp, 'JPEG', quality=82)
+        except ImportError:
+            ff = find_tool('ffmpeg')
+            if not ff: return None
+            subprocess.run([ff, '-v', 'error', '-y', '-i', p, '-vf', f'scale={width}:-2', '-frames:v', '1', '-f', 'mjpeg', tmp],
+                           creationflags=0x08000000, timeout=60)
+        except Exception as e:
+            print(f'thumb failed {p}: {e}'); return None
+        if not os.path.exists(tmp): return None
+        os.replace(tmp, out)
+    return out
+
 def find_tool(name):
     for root, _, files in os.walk(os.path.join(HERE, 'bin')):
         if f'{name}.exe' in files: return os.path.join(root, f'{name}.exe')
@@ -436,6 +466,15 @@ class H(BaseHTTPRequestHandler):
                 global LAST_PING; LAST_PING = time.time(); self.send_json({'ok': True})
             elif u.path == '/api/jobs': self.send_json([{k: v for k, v in j.items() if not k.startswith('_')} for j in JOBS.values()])
             elif u.path == '/media': self.serve_file(q.get('p', [''])[0])
+            elif u.path == '/thumb':
+                p = q.get('p', [''])[0]
+                if not p or not allowed_read(p) or not os.path.isfile(p): return self.send_error(404)
+                t = make_thumb(p)
+                if not t: return self.serve_file(p)                 # no thumbnailer: send the photo itself
+                data = open(t, 'rb').read()
+                self.send_response(200); self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Cache-Control', 'max-age=86400'); self.send_header('Content-Length', str(len(data)))
+                self.end_headers(); self.wfile.write(data)
             else: self.send_error(404)
         except (ConnectionError, BrokenPipeError): pass
         except Exception as e: self.send_json({'error': str(e)}, 500)

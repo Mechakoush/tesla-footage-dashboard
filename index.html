@@ -241,6 +241,8 @@
   .uitem .acts button { height: 28px; min-width: 28px; padding: 0 8px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
   .uitem .acts [data-uimp] { min-width: 82px !important; }
   .dot { width: 10px; height: 10px; border-width: 2px; box-shadow: none; }
+  .ph { content-visibility: auto; contain-intrinsic-size: 150px 112px; }
+  .ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .vset { margin: 0 0 16px; }
   .vsethead { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; font-weight: 600; margin: 0 2px 8px; }
   .vsethead .muted { font-weight: 400; font-size: 12px; }
@@ -422,6 +424,7 @@ const api = async (url, body) => {
   const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || r.statusText); return j;
 };
 const media = p => '/media?p=' + encodeURIComponent(p);
+const thumb = p => '/thumb?p=' + encodeURIComponent(p);      // small cached copy for grids
 const toast = (m, ms = 3500) => { const t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', ms); };
 const MB = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
 const segDate = s => new Date(s.replace(/_(\d\d)-(\d\d)-(\d\d)$/, 'T$1:$2:$3'));
@@ -523,7 +526,7 @@ function showLib(ev) {
           <div class="vsethead"><span>${esc(s.title)}</span><span class="muted">${plural(s.items.length, 'video')} · ${MB(s.items.reduce((t, x) => t + x.v.size, 0))}</span></div>
           <div class="vgrid">${s.items.map(tile).join('')}</div></div>`).join('') : '') +
         (loose.length ? `<h3>Other videos</h3><div class="vgrid">${loose.map(tile).join('')}</div>` : ''); })()}
-    ${ev.photos.length ? `<h3>Photos (${ev.photos.length})</h3><div class="photos">${ev.photos.map((p, i) => `<div class="ph"><img loading="lazy" src="${media(p.path)}" data-big="${media(p.path)}" title="${esc(p.name)}"><button class="del" data-dph="${i}">🗑</button></div>`).join('')}</div>` : ''}
+    ${ev.photos.length ? `<h3>Photos (${ev.photos.length})</h3><div class="photos">${ev.photos.map((p, i) => `<div class="ph"><img loading="lazy" decoding="async" src="${thumb(p.path)}" data-big="${media(p.path)}" title="${esc(p.name)}"><button class="del" data-dph="${i}">🗑</button></div>`).join('')}</div>` : ''}
     ${ev.others.length ? `<h3>Other files</h3><ul class="files">${ev.others.map((o, i) => `<li>${esc(o.name)} <span class="muted">${MB(o.size)}</span> <button class="del" data-doth="${i}" style="padding:1px 6px">🗑</button></li>`).join('')}</ul>` : ''}`;
   const P = $('#dPlay'); if (P) P.onclick = () => openPlayer(libToPlayer(ev), 0, 0, false);
   $('#dOpen').onclick = () => api('/api/reveal', { path: ev.path });
