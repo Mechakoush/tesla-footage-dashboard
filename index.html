@@ -860,6 +860,17 @@ document.addEventListener('keydown', ev => {
 loadLib();
 // tell the app this window is still open (the .exe quits a couple of minutes after the last window closes)
 fetch('/api/ping'); setInterval(() => fetch('/api/ping').catch(() => {}), 20000);
+// if the app was updated (a newer version took over), reload this window onto it
+let MY_VERSION = null;
+async function checkVersion() {
+  try {
+    const v = (await (await fetch('/api/version')).json()).version;
+    if (MY_VERSION === null) MY_VERSION = v;
+    else if (v !== MY_VERSION && !(P.style.display === 'flex' && playing)) return location.reload();
+  } catch {}
+  setTimeout(checkVersion, 5000);
+}
+checkVersion();
 </script>
 </body>
 </html>

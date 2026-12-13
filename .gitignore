@@ -18,3 +18,4 @@ bin/
 .build/
 *.log
 *.exe.old
+.instance.json

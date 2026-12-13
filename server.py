@@ -23,6 +23,21 @@ else:
 TOKEN = secrets.token_hex(16)                         # blocks other websites from calling the API
 LAST_PING = time.time()                               # the open page pings; the exe exits when nobody is using it
 
+def _version():
+    """Build id: written into the exe by build_exe.py; from source, a hash of the code."""
+    try:
+        with open(os.path.join(RES, 'build_id.txt'), encoding='utf-8') as f: return f.read().strip()
+    except OSError: pass
+    import hashlib
+    h = hashlib.sha1()
+    for n in ('server.py', 'index.html'):
+        try:
+            with open(os.path.join(HERE, n), 'rb') as f: h.update(f.read())
+        except OSError: pass
+    return 'src-' + h.hexdigest()[:10]
+VERSION = _version()
+INSTANCE_FILE = os.path.join(HERE, '.instance.json')  # lets a newer copy ask this one to step aside
+
 CAMS = ('front', 'back', 'left_repeater', 'right_repeater', 'left_pillar', 'right_pillar')
 CLIP_RE = re.compile(r'^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(' + '|'.join(CAMS) + r')\.mp4$', re.I)
 PHOTO_EXT = {'.jpg', '.jpeg', '.png', '.heic', '.webp'}
@@ -362,6 +377,7 @@ class H(BaseHTTPRequestHandler):
             elif u.path == '/api/library': self.send_json({'library': LIBRARY, 'events': scan_library()})
             elif u.path == '/api/drives': self.send_json(drive_status())
             elif u.path == '/api/usb':self.send_json({'roots': usb_roots(), 'events': scan_usb()})
+            elif u.path == '/api/version': self.send_json({'version': VERSION, 'pid': os.getpid()})
             elif u.path == '/api/ping':
                 global LAST_PING; LAST_PING = time.time(); self.send_json({'ok': True})
             elif u.path == '/api/jobs': self.send_json([{k: v for k, v in j.items() if not k.startswith('_')} for j in JOBS.values()])
@@ -412,6 +428,11 @@ class H(BaseHTTPRequestHandler):
                 IMPORT_SOURCES.add(src)
                 job = start_import(src, body.get('name') or os.path.basename(src.rstrip('\\/')))
                 self.send_json(job)
+            elif u == '/api/quit':                # a newer version is starting
+                if any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in JOBS.values()):
+                    return self.send_json({'error': 'busy'}, 409)
+                self.send_json({'ok': True})
+                threading.Timer(0.3, lambda: os._exit(0)).start()
             elif u == '/api/eject':
                 self.send_json({'ok': eject_drive(body.get('drive'))})
             elif u == '/api/export':
@@ -436,11 +457,55 @@ def open_window(url):
             subprocess.Popen([exe, f'--app={url}', '--window-size=1500,950']); return
     import webbrowser; webbrowser.open(url)
 
-def already_running():
+def _get(path):
     import urllib.request
+    with urllib.request.urlopen(f'http://127.0.0.1:{PORT}{path}', timeout=2) as r: return r.status, r.read()
+
+def running_version():
+    """None if nothing is running; '' for an older build that has no /api/version; else its version."""
+    import urllib.error
+    try: _get('/api/ping')
+    except Exception: return None
+    try: return json.loads(_get('/api/version')[1]).get('version', '')
+    except urllib.error.HTTPError: return ''
+    except Exception: return ''
+
+def _port_owner():
     try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/ping', timeout=2) as r: return r.status == 200
-    except Exception: return False
+        out = subprocess.run(['netstat', '-ano', '-p', 'TCP'], capture_output=True, text=True, timeout=10, creationflags=0x08000000).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[1].endswith(f':{PORT}') and parts[3] == 'LISTENING': return int(parts[4])
+    except Exception: pass
+    return None
+
+def replace_old_instance():
+    """Ask the running (older) copy to quit; for builds without /api/quit, stop it if it is this app."""
+    import urllib.request
+    asked = False
+    try:
+        with open(INSTANCE_FILE, encoding='utf-8') as f: inst = json.load(f)
+        req = urllib.request.Request(f'http://127.0.0.1:{PORT}/api/quit', data=b'{}', method='POST',
+                                     headers={'X-Token': inst['token'], 'Content-Type': 'application/json'})
+        urllib.request.urlopen(req, timeout=3); asked = True
+    except Exception as e:
+        if getattr(e, 'code', None) == 409: return False          # it is busy importing/exporting: keep it
+    if not asked:
+        pid = _port_owner()
+        if pid:
+            out = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'], capture_output=True, text=True,
+                                 creationflags=0x08000000).stdout.lower()
+            if 'tesla footage' in out or 'python' in out:          # only ever stop our own app
+                subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True, creationflags=0x08000000)
+    for _ in range(30):
+        if running_version() is None: return True
+        time.sleep(0.2)
+    return False
+
+def write_instance():
+    try:
+        with open(INSTANCE_FILE, 'w', encoding='utf-8') as f: json.dump({'pid': os.getpid(), 'token': TOKEN, 'version': VERSION}, f)
+    except OSError: pass
 
 def idle_watchdog(limit=120):
     """Exe mode: quit when no dashboard page has pinged for `limit` seconds and nothing is copying/exporting."""
@@ -452,10 +517,14 @@ def idle_watchdog(limit=120):
 
 if __name__ == '__main__':
     url = f'http://127.0.0.1:{PORT}'
-    if already_running():                       # second launch: just show the window
-        if '--no-browser' not in sys.argv: open_window(url)
-        sys.exit(0)
+    rv = running_version()
+    if rv is not None:
+        if rv == VERSION or not replace_old_instance():   # same version (or old one is busy): just show a window
+            if '--no-browser' not in sys.argv: open_window(url)
+            sys.exit(0)
+        print(f'Replaced an older running version ({rv or "unknown"}) with {VERSION}')
     srv = ThreadingHTTPServer(('127.0.0.1', PORT), H)
+    write_instance()
     print(f'Tesla Footage Dashboard running at {url}  (library: {LIBRARY})')
     if not FROZEN: print('Leave this window open while you use it. Close it to stop.')
     if FROZEN or '--auto-exit' in sys.argv:

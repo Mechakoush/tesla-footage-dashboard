@@ -30,10 +30,16 @@ d.ellipse([186, 28, 230, 72], fill='white'); d.ellipse([198, 40, 218, 60], fill=
 ico = os.path.join(BUILD, 'icon.ico')
 img.save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
+# ---- build id (lets a newly built exe replace an older copy that is still running)
+import time
+bid = os.path.join(BUILD, 'build_id.txt')
+with open(bid, 'w', encoding='utf-8') as f: f.write(time.strftime('%Y%m%d-%H%M%S'))
+
 # ---- build
 subprocess.check_call([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed',
                        '--name', 'Tesla Footage', '--icon', ico,
                        '--add-data', f'{os.path.join(HERE, "index.html")}{os.pathsep}.',
+                       '--add-data', f'{bid}{os.pathsep}.',
                        '--distpath', os.path.join(BUILD, 'dist'), '--workpath', os.path.join(BUILD, 'work'),
                        '--specpath', BUILD, os.path.join(HERE, 'server.py')])
 src = os.path.join(BUILD, 'dist', 'Tesla Footage.exe')
