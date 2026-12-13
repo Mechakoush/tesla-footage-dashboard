@@ -6,6 +6,14 @@ Only listens on this PC (127.0.0.1). Library folder = the folder above this one.
 import hashlib, json, os, re, secrets, shutil, string, subprocess, sys, threading, time, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+# Load everything up front. The exe reads modules from its own file the first time they are used, so a module
+# first used after the exe was rebuilt (replaced on disk) would be read from the new file and fail.
+import ctypes, urllib.request, urllib.error, tempfile, webbrowser
+if os.name == 'nt': import ctypes.wintypes                             # Windows-only (Recycle Bin, eject)
+try:
+    from PIL import Image, ImageOps, JpegImagePlugin, PngImagePlugin   # photo thumbnails (optional)
+except ImportError:
+    pass
 
 PORT = int(sys.argv[sys.argv.index('--port') + 1]) if '--port' in sys.argv else 8765
 MAC = sys.platform == 'darwin'
@@ -228,11 +236,20 @@ def scan_event_folder(path, name=None):
             else: others.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
     seglist = sorted(segs.values(), key=lambda s: (s['start'], s['dir']))
     for s in seglist: s['sub'] = os.path.relpath(s['dir'], path) if s['dir'] != path else ''
+    first = seglist[0]['start'] if seglist else None
+    last = seglist[-1]['start'] if seglist else None
+    if not first:          # no clips (e.g. only merged videos): date it from event.json or the folder name
+        ts = next((m.get('timestamp') for m in meta if m.get('timestamp')), '')
+        d = re.match(r'(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})', ts) or \
+            re.match(r'(\d{4})-(\d{2})-(\d{2})(?:[ _](\d{2})-?(\d{2}))?', os.path.basename(path))
+        if d:
+            g = [x or '00' for x in d.groups()] + ['00'] * (6 - len(d.groups()))
+            first = last = f'{g[0]}-{g[1]}-{g[2]}_{g[3]}-{g[4]}-{g[5]}'
     return {
         'name': name or os.path.basename(path), 'path': path, 'size': size,
         'segments': seglist, 'photos': sorted(photos, key=lambda x: x['name']),
         'videos': sorted(videos, key=lambda x: x['name']), 'others': others, 'events': meta,
-        'first': seglist[0]['start'] if seglist else None, 'last': seglist[-1]['start'] if seglist else None,
+        'first': first, 'last': last,
         'mtime': os.path.getmtime(path), 'comment': comment, 'importedFrom': imported_from,
     }
 
@@ -421,6 +438,9 @@ def concat_list(paths):
 def run_ffmpeg(args, job, total_sec, base_done, weight):
     """Run ffmpeg, updating job['done'] (0..100) from its -progress output."""
     ff = find_tool('ffmpeg')
+    # write to "<name>.mp4.part" and rename only when ffmpeg finished: an interrupted merge never looks like a real video
+    out = args[-1]; part = out + '.part'
+    args = args[:-1] + ['-f', 'mp4', part]
     p = subprocess.Popen([ff, '-hide_banner', '-v', 'error', '-y', '-progress', 'pipe:1', '-nostats'] + args,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', creationflags=NO_WINDOW)
     job['_proc'] = p
@@ -431,7 +451,20 @@ def run_ffmpeg(args, job, total_sec, base_done, weight):
             except ValueError: pass
         elif '=' not in line and line.strip(): error = line.strip()
     p.stdout.close()
-    if p.wait() != 0: raise RuntimeError(error or f'ffmpeg failed ({p.returncode})')
+    if p.wait() != 0:
+        try: os.remove(part)
+        except OSError: pass
+        raise RuntimeError(error or f'ffmpeg failed ({p.returncode})')
+    os.replace(part, out)
+
+def clean_partials():
+    """Remove leftovers of merges that were cut off (app closed or PC shut down mid-merge)."""
+    for root, dirs, files in os.walk(LIBRARY):
+        dirs[:] = [d for d in dirs if not d.startswith(('_', '.'))]
+        for f in files:
+            if f.endswith('.mp4.part'):
+                try: os.remove(os.path.join(root, f)); print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} removed unfinished {f}')
+                except OSError: pass
 
 def start_export(segs, out_dir, title, separate, grid, stem=None):
     if not find_tool('ffmpeg'): raise RuntimeError('Install FFmpeg to merge or export video. On macOS, run brew install ffmpeg.')
@@ -693,7 +726,7 @@ def idle_watchdog(limit=120):
         time.sleep(15)
         busy = any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in list(JOBS.values()))
         if not busy and time.time() - LAST_PING > limit:
-            print('No dashboard window open - exiting.'); os._exit(0)
+            print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} No dashboard window open - exiting.'); os._exit(0)
 
 if __name__ == '__main__':
     url = f'http://127.0.0.1:{PORT}'
@@ -702,10 +735,11 @@ if __name__ == '__main__':
         if rv == VERSION or not replace_old_instance():   # same version (or old one is busy): just show a window
             if '--no-browser' not in sys.argv: open_window(url)
             sys.exit(0)
-        print(f'Replaced an older running version ({rv or "unknown"}) with {VERSION}')
+        print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} Replaced an older running version ({rv or "unknown"}) with {VERSION}')
     srv = ThreadingHTTPServer(('127.0.0.1', PORT), H)
     write_instance()
-    print(f'Tesla Footage Dashboard running at {url}  (library: {LIBRARY})')
+    print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} Tesla Footage Dashboard {VERSION} running at {url}  (library: {LIBRARY})')
+    threading.Thread(target=clean_partials, daemon=True).start()
     if not FROZEN: print('Leave this window open while you use it. Close it to stop.')
     if FROZEN or '--auto-exit' in sys.argv:
         threading.Thread(target=idle_watchdog, daemon=True).start()
