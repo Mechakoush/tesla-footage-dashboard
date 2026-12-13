@@ -616,6 +616,8 @@ function impPreview() {
   const makes = ['original clips'].concat($('#impGrid').checked ? ['4-camera merged video'] : [], $('#impSep').checked ? ['a video per camera'] : []);
   $('#impPath').innerHTML = `Saved to:<br>${esc(LIBRARY)}\\${y}\\${y}-${m} ${MONTHS[+m - 1]}\\<b>${esc(folder)}</b><br>with ${makes.join(', ')}`;
 }
+// where a drive event lives on the PC: Library\YYYY\YYYY-MM Month\<date time type - place>
+function usbEventDir(e) { const [y, m] = impDate(e).split('-'); return `${LIBRARY}\\${y}\\${y}-${m} ${MONTHS[+m - 1]}\\${cleanName(usbName(e))}`; }
 function openImport(e) {
   impEvent = e;
   $('#impWhat').textContent = `${usbName(e)} · ${plural(e.segments.length, 'minute')} · ${MB(e.size)}`;
@@ -691,7 +693,7 @@ document.addEventListener('click', async ev => {
   if (pl) {
     const e = usbByPath(pl.dataset.uplay);
     openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')),
-      segs: e.segments, eventTs: e.meta.timestamp, outDir: LIBRARY + '\\Exports', exportTitle: usbName(e), floating: true, usbPath: e.path,
+      segs: e.segments, eventTs: e.meta.timestamp, outDir: usbEventDir(e) + '\\Merged videos', exportTitle: usbName(e), floating: true, usbPath: e.path,
       onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true);
     markPlaying(e.path); updateImpButtons();
   }

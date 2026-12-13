@@ -259,7 +259,10 @@ def start_import(src, name, date=None, comment='', separate=False, grid=False, o
     comment = re.sub(r'\s+', ' ', comment or '').strip()
     base = organized_dir(date) if organized else LIBRARY
     dest = os.path.join(base, safe_name(name + (f' - {comment}' if comment else '')))
-    if os.path.exists(dest):
+    # an event folder that so far only holds exported videos: put the originals into it instead of making "(2)"
+    reuse = organized and os.path.isdir(dest) and not os.path.exists(os.path.join(dest, ORIGINALS)) and \
+            all(n in (MERGED, NOTES) for n in os.listdir(dest))
+    if os.path.exists(dest) and not reuse:
         i = 2
         while os.path.exists(f'{dest} ({i})'): i += 1
         dest = f'{dest} ({i})'
@@ -270,7 +273,7 @@ def start_import(src, name, date=None, comment='', separate=False, grid=False, o
     JOBS[jid] = job
 
     def after_copy():
-        if organized:
+        if organized and not (reuse and os.path.exists(os.path.join(dest, NOTES)) and not comment):
             with open(os.path.join(dest, NOTES), 'w', encoding='utf-8') as f:
                 f.write(f'Comment: {comment}\n' if comment else 'Comment:\n')
                 f.write(f'Event: {name}\nImported: {time.strftime("%Y-%m-%d %H:%M")}\nFrom: {src}\n')
