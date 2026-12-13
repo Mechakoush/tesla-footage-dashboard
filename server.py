@@ -157,7 +157,7 @@ def dir_size(p):
 def scan_event_folder(path, name=None):
     """Describe one event folder: Tesla clip segments (grouped by start time), photos, other files."""
     segs, photos, videos, others, meta = {}, [], [], [], []
-    size = 0
+    size, comment = 0, ''
     for root, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if not d.startswith('.')]
         for f in files:
@@ -178,6 +178,12 @@ def scan_event_folder(path, name=None):
                 if j: j['_dir'] = root; meta.append(j)
             elif f.lower() == 'thumb.png':
                 continue
+            elif f.lower() == NOTES.lower() and root == path:
+                try:
+                    with open(full, encoding='utf-8-sig') as fh: txt = fh.read()
+                    m2 = re.search(r'^Comment:\s*(.*)$', txt, re.M); comment = m2.group(1).strip() if m2 else txt.strip()[:300]
+                except OSError: comment = ''
+                others.append({'path': full, 'name': f, 'size': sz})
             elif ext in PHOTO_EXT: photos.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
             elif ext in VIDEO_EXT: videos.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
             else: others.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
@@ -188,15 +194,25 @@ def scan_event_folder(path, name=None):
         'segments': seglist, 'photos': sorted(photos, key=lambda x: x['name']),
         'videos': sorted(videos, key=lambda x: x['name']), 'others': others, 'events': meta,
         'first': seglist[0]['start'] if seglist else None, 'last': seglist[-1]['start'] if seglist else None,
-        'mtime': os.path.getmtime(path),
+        'mtime': os.path.getmtime(path), 'comment': comment,
     }
 
+YEAR_RE, MONTH_RE = re.compile(r'^\d{4}$'), re.compile(r'^\d{4}-\d{2}( .*)?$')
+
 def scan_library():
+    """Events at the top of the library, or organized as Library\\YYYY\\YYYY-MM Month\\<event>."""
     out = []
-    for n in sorted(os.listdir(LIBRARY)):
-        p = os.path.join(LIBRARY, n)
-        if os.path.isdir(p) and not n.startswith(('_', '.')):
-            out.append(scan_event_folder(p))
+    def walk(folder, depth):
+        for n in sorted(os.listdir(folder)):
+            p = os.path.join(folder, n)
+            if not os.path.isdir(p) or n.startswith(('_', '.')): continue
+            if depth == 0 and YEAR_RE.match(n): walk(p, 1)
+            elif depth == 1 and MONTH_RE.match(n): walk(p, 2)
+            else:
+                ev = scan_event_folder(p)
+                ev['organized'] = depth > 0
+                out.append(ev)
+    walk(LIBRARY, 0)
     return out
 
 def scan_usb():
@@ -229,17 +245,40 @@ def safe_name(s):
     s = re.sub(r'[<>:"/\\|?*]+', ' ', s).strip().rstrip('.')
     return re.sub(r'\s+', ' ', s)[:120] or 'Imported'
 
-def start_import(src, name):
+MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+ORIGINALS, MERGED, NOTES = 'Original clips', 'Merged videos', 'Notes.txt'
+
+def organized_dir(date):
+    """Library\\2026\\2026-06 June for a YYYY-MM-DD date (or the library itself if there is none)."""
+    m = re.match(r'(\d{4})-(\d{2})', date or '')
+    if not m: return LIBRARY
+    return os.path.join(LIBRARY, m.group(1), f'{m.group(1)}-{m.group(2)} {MONTHS[int(m.group(2)) - 1]}')
+
+def start_import(src, name, date=None, comment='', separate=False, grid=False, organized=False):
     if not os.path.isdir(src): raise ValueError(f'Folder not found: {src}')
-    dest = os.path.join(LIBRARY, safe_name(name))
+    comment = re.sub(r'\s+', ' ', comment or '').strip()
+    base = organized_dir(date) if organized else LIBRARY
+    dest = os.path.join(base, safe_name(name + (f' - {comment}' if comment else '')))
     if os.path.exists(dest):
         i = 2
         while os.path.exists(f'{dest} ({i})'): i += 1
         dest = f'{dest} ({i})'
+    into = os.path.join(dest, ORIGINALS) if organized else dest
     jid = uuid.uuid4().hex[:8]
     job = {'id': jid, 'src': src, 'dest': dest, 'name': os.path.basename(dest), 'state': 'counting',
            'total': 0, 'done': 0, 'files': 0, 'error': None, 'started': time.time()}
     JOBS[jid] = job
+
+    def after_copy():
+        if organized:
+            with open(os.path.join(dest, NOTES), 'w', encoding='utf-8') as f:
+                f.write(f'Comment: {comment}\n' if comment else 'Comment:\n')
+                f.write(f'Event: {name}\nImported: {time.strftime("%Y-%m-%d %H:%M")}\nFrom: {src}\n')
+        if separate or grid:                              # make the merged videos from the copied clips
+            segs = [{'start': s['start'], 'cams': s['cams']} for s in scan_event_folder(dest)['segments']]
+            if segs:
+                ex = start_export(segs, os.path.join(dest, MERGED), name, separate, grid, stem=os.path.basename(dest))
+                JOBS[ex['id']]['for_src'] = src; job['export'] = ex['id']
 
     def run():
         try:
@@ -252,7 +291,7 @@ def start_import(src, name):
                     items.append((full, os.path.getsize(full)))
             job['total'] = sum(s for _, s in items); job['state'] = 'copying'
             for full, sz in items:
-                target = os.path.join(dest, os.path.relpath(full, src))
+                target = os.path.join(into, os.path.relpath(full, src))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(full, 'rb') as fi, open(target, 'wb') as fo:
                     while True:
@@ -262,6 +301,7 @@ def start_import(src, name):
                 shutil.copystat(full, target)
                 if os.path.getsize(target) != sz: raise IOError(f'Size mismatch on {target}')
                 job['files'] += 1
+            after_copy()
             job['state'] = 'done'
         except Exception as e:
             job['state'] = 'error'; job['error'] = str(e)
@@ -302,7 +342,7 @@ def run_ffmpeg(args, job, total_sec, base_done, weight):
     err = p.stderr.read(); p.wait()
     if p.returncode != 0: raise RuntimeError(err.strip().splitlines()[-1] if err.strip() else f'ffmpeg failed ({p.returncode})')
 
-def start_export(segs, out_dir, title, separate, grid):
+def start_export(segs, out_dir, title, separate, grid, stem=None):
     if not find_tool('ffmpeg'): raise RuntimeError('ffmpeg not found in _dashboard\\bin')
     for s in segs:
         for p in s['cams'].values():
@@ -310,7 +350,7 @@ def start_export(segs, out_dir, title, separate, grid):
     if not norm(out_dir).startswith(norm(LIBRARY) + os.sep): raise ValueError('Exports must go inside the library')
     os.makedirs(out_dir, exist_ok=True)
     first, last = segs[0]['start'], segs[-1]['start']
-    stem = safe_name(f'{title} - {first}' + (f' to {last[11:]}' if last != first else ''))
+    stem = stem or safe_name(f'{title} - {first}' + (f' to {last[11:]}' if last != first else ''))
     jid = uuid.uuid4().hex[:8]
     job = {'id': jid, 'kind': 'export', 'name': stem, 'src': f'{len(segs)} clips', 'dest': out_dir, 'state': 'preparing',
            'total': 100, 'done': 0, 'files': 0, 'outputs': [], 'error': None, 'started': time.time()}
@@ -344,7 +384,7 @@ def start_export(segs, out_dir, title, separate, grid):
                 if not gsegs: raise RuntimeError('No clips have all 4 cameras, so a grid video is not possible')
                 tot = sum(dur[s['start']] for s in gsegs)
                 lists = [concat_list([s['cams'][c] for s in gsegs]) for c in four]
-                out = os.path.join(out_dir, f'{stem} - 4-camera grid.mp4')
+                out = os.path.join(out_dir, f'{stem} - 4 cameras.mp4')
                 inputs = []
                 for lp in lists: inputs += ['-f', 'concat', '-safe', '0', '-i', lp]
                 flt = ';'.join(f'[{i}:v]fps=30,scale=960:720,setsar=1[v{i}]' for i in range(4)) + \
@@ -437,7 +477,9 @@ class H(BaseHTTPRequestHandler):
             elif u == '/api/import':
                 src = (body.get('src') or '').strip().strip('"')
                 IMPORT_SOURCES.add(src)
-                job = start_import(src, body.get('name') or os.path.basename(src.rstrip('\\/')))
+                job = start_import(src, body.get('name') or os.path.basename(src.rstrip('\\/')), date=body.get('date'),
+                                   comment=body.get('comment', ''), separate=bool(body.get('separate')),
+                                   grid=bool(body.get('grid')), organized=bool(body.get('organized')))
                 self.send_json(job)
             elif u == '/api/quit':                # a newer version is starting
                 if any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in JOBS.values()):

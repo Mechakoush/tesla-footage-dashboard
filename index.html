@@ -238,6 +238,11 @@
   .uitem .acts button { height: 28px; min-width: 28px; padding: 0 8px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
   .uitem .acts [data-uimp] { min-width: 82px !important; }
   .dot { width: 10px; height: 10px; border-width: 2px; box-shadow: none; }
+  .cmt { font-size: 12px; color: #d9c48a; margin-top: 3px; }
+  .libmonth { align-items: baseline; }
+  .dlgbox input[type=text] { width: 100%; padding: 8px 10px; border-radius: 8px; font: inherit; margin-top: 4px; }
+  .dlgbox .path { font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 10px; word-break: break-all; }
+  .dlgbox .path b { color: var(--text); font-weight: 600; }
   #usbSide.refreshing #ulist { opacity: .55; transition: opacity .2s; }
 
   /* library detail */
@@ -342,6 +347,17 @@
   </div>
 </div>
 <div id="snapHint"></div>
+<div class="dlg" id="impDlg"><div class="dlgbox" style="width:520px">
+  <h3>Import to your PC</h3>
+  <div class="muted" id="impWhat"></div>
+  <label style="margin-top:12px">Comment <span class="muted">(optional, added to the end of the folder name)</span>
+    <input type="text" id="impCmt" maxlength="80" placeholder="e.g. guy cut me off, for insurance"></label>
+  <label><input type="checkbox" checked disabled> Original clips, all cameras <span class="muted">(always)</span></label>
+  <label><input type="checkbox" id="impGrid"> 4-camera merged video <span class="muted">(all cameras in one video)</span></label>
+  <label><input type="checkbox" id="impSep"> One joined video per camera <span class="muted">(fast, original quality)</span></label>
+  <div class="path" id="impPath"></div>
+  <div class="btns"><button id="impDlgCancel">Cancel</button><button class="pri" id="impDlgGo">⤓ Import</button></div>
+</div></div>
 <div class="dlg" id="expDlg"><div class="dlgbox">
   <h3>Export continuous video</h3>
   <label>From <select id="expFrom"></select></label>
@@ -415,11 +431,19 @@ async function loadLib(keep) {
   LIB.sort((a, b) => (b.first || '').localeCompare(a.first || ''));
   const L = $('#libList'); L.innerHTML = '';
   if (!LIB.length) L.innerHTML = '<div class="empty">Library is empty. Use Import.</div>';
+  let lastMonth = null;
   LIB.forEach(ev => {
+    const mk = ev.first ? ev.first.slice(0, 7) : 'other';
+    if (mk !== lastMonth) {
+      const h = document.createElement('div'); h.className = 'dayhead libmonth';
+      const n = LIB.filter(x => (x.first ? x.first.slice(0, 7) : 'other') === mk).length;
+      h.innerHTML = `<b>${mk === 'other' ? 'Other' : new Date(mk + '-15T12:00').toLocaleDateString('en-CA', { month: 'long', year: 'numeric' })}</b><span class="w">${plural(n, 'event')}</span>`;
+      L.appendChild(h); lastMonth = mk;
+    }
     const d = document.createElement('div'); d.className = 'card'; d.dataset.path = ev.path;
     const when = ev.first ? fmtD(segDate(ev.first)) : '';
     const reasons = [...new Set(ev.events.map(m => reasonOf(m.reason).label))];
-    d.innerHTML = `<div class="n">${esc(ev.name)}</div><div class="m">${when}${ev.first && ev.last !== ev.first ? ' → ' + fmtT(segDate(ev.last)) : ''}</div>
+    d.innerHTML = `<div class="n">${esc(ev.name)}</div>${ev.comment ? `<div class="cmt">💬 ${esc(ev.comment)}</div>` : ''}<div class="m">${when}${ev.first && ev.last !== ev.first ? ' → ' + fmtT(segDate(ev.last)) : ''}</div>
       <div class="chips"><span class="chip">🎞 ${ev.segments.length} clips</span>${ev.photos.length ? `<span class="chip">📷 ${ev.photos.length}</span>` : ''}${ev.videos.length ? `<span class="chip">🎬 ${ev.videos.length} other</span>` : ''}<span class="chip">${MB(ev.size)}</span>${reasons.map(r => `<span class="chip">${esc(r)}</span>`).join('')}</div>`;
     d.onclick = () => showLib(ev);
     L.appendChild(d);
@@ -434,7 +458,7 @@ function showLib(ev) {
   const evTimes = ev.events.map(m => ({ t: new Date(m.timestamp), m }));
   const flagged = s => { const a = segDate(s.start), b = new Date(a.getTime() + 61000); return evTimes.find(x => x.t >= a && x.t < b); };
   D.innerHTML = `
-    <h2>${esc(ev.name)}</h2>
+    <h2>${esc(ev.name)}</h2>${ev.comment ? `<div class="cmt" style="font-size:14px;margin:4px 0 6px">💬 ${esc(ev.comment)}</div>` : ''}
     <div class="muted">${ev.first ? fmtD(segDate(ev.first)) + ' → ' + fmtT(segDate(ev.last)) + ' · ' : ''}${ev.segments.length} clips · ${MB(ev.size)}</div>
     ${ev.events.map(m => `<div class="muted" style="margin-top:4px"><span class="dot" style="background:${reasonOf(m.reason).color};vertical-align:-1px"></span> ${reasonOf(m.reason).label}${force(m.reason)} at ${fmtT(new Date(m.timestamp))} · ${esc([m.street, m.city].filter(Boolean).join(', '))}</div>`).join('')}
     <div class="row">
@@ -580,6 +604,40 @@ function usbName(e) {
   const where = e.meta.street || e.meta.city || '';
   return `${ds} ${R}${where ? ' - ' + where : ''}`;
 }
+// ---- import dialog: comment + what to make; saved as Library\YYYY\YYYY-MM Month\<date time type - place - comment>
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+let impEvent = null;
+const impPrefs = (() => { try { return JSON.parse(localStorage.getItem('impPrefs')) || { grid: true, sep: false }; } catch { return { grid: true, sep: false }; } })();
+function impDate(e) { const d = e.meta.timestamp ? new Date(e.meta.timestamp) : segDate(e.first || e.segments[0].start); return ymd(d); }
+const cleanName = s => s.replace(/[<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.+$/, '');
+function impPreview() {
+  const e = impEvent, date = impDate(e), [y, m] = date.split('-'), c = cleanName($('#impCmt').value);
+  const folder = cleanName(usbName(e) + (c ? ' - ' + c : ''));
+  const makes = ['original clips'].concat($('#impGrid').checked ? ['4-camera merged video'] : [], $('#impSep').checked ? ['a video per camera'] : []);
+  $('#impPath').innerHTML = `Saved to:<br>${esc(LIBRARY)}\\${y}\\${y}-${m} ${MONTHS[+m - 1]}\\<b>${esc(folder)}</b><br>with ${makes.join(', ')}`;
+}
+function openImport(e) {
+  impEvent = e;
+  $('#impWhat').textContent = `${usbName(e)} · ${plural(e.segments.length, 'minute')} · ${MB(e.size)}`;
+  $('#impCmt').value = ''; $('#impGrid').checked = impPrefs.grid; $('#impSep').checked = impPrefs.sep;
+  impPreview(); $('#impDlg').style.display = 'flex'; setTimeout(() => $('#impCmt').focus(), 30);
+}
+['impCmt', 'impGrid', 'impSep'].forEach(id => $('#' + id).addEventListener('input', impPreview));
+$('#impDlgCancel').onclick = () => $('#impDlg').style.display = 'none';
+$('#impCmt').addEventListener('keydown', ev => { if (ev.key === 'Enter') $('#impDlgGo').click(); if (ev.key === 'Escape') $('#impDlgCancel').click(); });
+$('#impDlgGo').onclick = async () => {
+  const e = impEvent; if (!e || IMPORT_STARTING.has(e.path)) return;
+  impPrefs.grid = $('#impGrid').checked; impPrefs.sep = $('#impSep').checked; localStorage.setItem('impPrefs', JSON.stringify(impPrefs));
+  IMPORT_STARTING.add(e.path); setTimeout(() => IMPORT_STARTING.delete(e.path), 4000);
+  $('#impDlg').style.display = 'none';
+  try {
+    const job = await api('/api/import', { src: e.path, name: usbName(e), date: impDate(e), comment: $('#impCmt').value,
+      grid: impPrefs.grid, separate: impPrefs.sep, organized: true });
+    IMPORTED[e.path] = job.name; localStorage.setItem('importedSrc', JSON.stringify(IMPORTED));
+    toast(`Copying to your PC: ${job.name}`); pollJobs();
+  } catch (x) { alert(x.message); }
+};
+
 // ---- live Tesla drive detection: checks every 3 s for a drive with a TeslaCam folder
 let DRIVES = [], driveSig = null, driveHidden = false;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -643,12 +701,9 @@ document.addEventListener('click', async ev => {
     if (st.state === 'copying' || IMPORT_STARTING.has(e.path)) return;   // ignore double-clicks
     IMPORT_STARTING.add(e.path); setTimeout(() => IMPORT_STARTING.delete(e.path), 4000);
     document.querySelectorAll('[data-uimp]').forEach(b => { if (b.dataset.uimp === e.path) { b.disabled = true; b.textContent = 'Starting…'; } });
+    IMPORT_STARTING.delete(e.path); updateImpButtons();
     if (st.state === 'done' && !confirm(`This event is already on your PC as "${st.name}".\n\nImport another copy?`)) return;
-    try {
-      const job = await api('/api/import', { src: e.path, name: usbName(e) });
-      IMPORTED[e.path] = job.name; localStorage.setItem('importedSrc', JSON.stringify(IMPORTED));
-      toast(`Copying to your PC as "${job.name}"…`); pollJobs();
-    } catch (x) { alert(x.message); }
+    openImport(e);
   }
   if (dl) { const e = usbByPath(dl.dataset.udel); if (await del([e.path], `this event (${MB(e.size)})`)) { usbLoaded = false; loadUsb(); } }
 });
@@ -669,13 +724,15 @@ function impState(src) {
   const j = JOBS_NOW.filter(x => x.kind !== 'export' && x.src === src).pop();
   if (j && ['counting', 'copying'].includes(j.state)) return { state: 'copying', pct: j.total ? Math.round(j.done / j.total * 100) : 0 };
   if (j && j.state === 'error') return { state: 'error', msg: j.error };
+  const x = JOBS_NOW.filter(y => y.kind === 'export' && y.for_src === src).pop();   // merged videos being made
+  if (x && ['preparing', 'exporting'].includes(x.state)) return { state: 'copying', merging: true, pct: Math.round(x.done) };
   const name = (j && j.state === 'done') ? j.name : IMPORTED[src];
   if (name && (typeof LIB === 'undefined' || LIB.some(ev => ev.name === name))) return { state: 'done', name };
   return { state: 'idle' };
 }
 function impLabel(src) {
   const s = impState(src);
-  return s.state === 'copying' ? `Copying ${s.pct}%` : s.state === 'done' ? '✓ On PC' : s.state === 'error' ? '⚠ Retry import' : '⤓ Import';
+  return s.state === 'copying' ? `${s.merging ? 'Merging' : 'Copying'} ${s.pct}%` : s.state === 'done' ? '✓ On PC' : s.state === 'error' ? '⚠ Retry import' : '⤓ Import';
 }
 function updateImpButtons() {
   document.querySelectorAll('[data-uimp]').forEach(b => {
