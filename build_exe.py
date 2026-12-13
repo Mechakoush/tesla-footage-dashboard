@@ -1,4 +1,4 @@
-"""Build "Tesla Footage.exe" (one file, no console window) into the library folder.
+r"""Build "Tesla Footage.exe" (one file, no console window) into the library folder.
 
     python -m venv .build\venv
     .build\venv\Scripts\python -m pip install pyinstaller pillow
@@ -39,6 +39,7 @@ with open(bid, 'w', encoding='utf-8') as f: f.write(time.strftime('%Y%m%d-%H%M%S
 subprocess.check_call([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed',
                        '--name', 'Tesla Footage', '--icon', ico,
                        '--add-data', f'{os.path.join(HERE, "index.html")}{os.pathsep}.',
+                       '--add-data', f'{os.path.join(HERE, "ui")}{os.pathsep}ui',
                        '--add-data', f'{bid}{os.pathsep}.',
                        '--distpath', os.path.join(BUILD, 'dist'), '--workpath', os.path.join(BUILD, 'work'),
                        '--specpath', BUILD, os.path.join(HERE, 'server.py')])

@@ -8,18 +8,25 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 PORT = int(sys.argv[sys.argv.index('--port') + 1]) if '--port' in sys.argv else 8765
+MAC = sys.platform == 'darwin'
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FROZEN = getattr(sys, 'frozen', False)                # True when running as "Tesla Footage.exe"
-if FROZEN:
-    LIBRARY = os.path.dirname(sys.executable)         # the exe sits in the library folder
-    RES = getattr(sys, '_MEIPASS', LIBRARY)           # bundled index.html lives here
-    HERE = os.path.join(LIBRARY, '_dashboard')        # ffmpeg (bin) and logs
-    if sys.stdout is None:                            # windowed exe has no console: log to a file
-        os.makedirs(HERE, exist_ok=True)
-        sys.stdout = sys.stderr = open(os.path.join(HERE, 'dashboard.log'), 'a', encoding='utf-8', buffering=1)
+RES = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+if MAC:
+    HERE = os.path.expanduser('~/Library/Application Support/Tesla Footage')
+    LIBRARY = os.path.expanduser('~/Movies/Tesla Footage')
+elif FROZEN:
+    LIBRARY = os.path.dirname(sys.executable)
+    HERE = os.path.join(LIBRARY, '_dashboard')
 else:
-    HERE = os.path.dirname(os.path.abspath(__file__))
-    RES = HERE
-    LIBRARY = os.path.dirname(HERE)                   # D:\Videos\Tesla Footage
+    HERE = RES
+    LIBRARY = os.path.dirname(HERE)
+LIBRARY = os.path.abspath(os.path.expanduser(os.environ.get('TESLA_FOOTAGE_LIBRARY') or LIBRARY))
+if __name__ == '__main__':
+    os.makedirs(LIBRARY, exist_ok=True)
+    os.makedirs(HERE, exist_ok=True)
+    if (FROZEN and sys.stdout is None) or os.environ.get('TESLA_FOOTAGE_APP') == '1':
+        sys.stdout = sys.stderr = open(os.path.join(HERE, 'dashboard.log'), 'a', encoding='utf-8', buffering=1)
 TOKEN = secrets.token_hex(16)                         # blocks other websites from calling the API
 LAST_PING = time.time()                               # the open page pings; the exe exits when nobody is using it
 
@@ -30,9 +37,9 @@ def _version():
     except OSError: pass
     import hashlib
     h = hashlib.sha1()
-    for n in ('server.py', 'index.html'):
+    for n in ('server.py', 'index.html', 'ui/dashboard.js', 'ui/dashboard.css'):
         try:
-            with open(os.path.join(HERE, n), 'rb') as f: h.update(f.read())
+            with open(os.path.join(RES, n), 'rb') as f: h.update(f.read())
         except OSError: pass
     return 'src-' + h.hexdigest()[:10]
 VERSION = _version()
@@ -45,7 +52,7 @@ VIDEO_EXT = {'.mp4', '.mov', '.m4v'}
 SKIP = {'.ds_store', 'thumbs.db', 'desktop.ini'}
 
 # ---------------------------------------------------------------- helpers
-def norm(p): return os.path.normcase(os.path.abspath(p))
+def norm(p): return os.path.normcase(os.path.realpath(p))
 
 def _drive_letters():
     try:
@@ -56,6 +63,14 @@ def _drive_letters():
 
 def usb_roots():
     """Every drive that has a TeslaCam folder (the Tesla USB)."""
+    if MAC:
+        try:
+            with os.scandir('/Volumes') as entries:
+                return [os.path.join(e.path, 'TeslaCam') for e in entries
+                        if not e.is_symlink() and os.path.isdir(os.path.join(e.path, 'TeslaCam'))]
+        except OSError:
+            return []
+    if os.name != 'nt': return []
     out = []
     for d in _drive_letters():
         p = f'{d}:\\TeslaCam'
@@ -76,10 +91,10 @@ def drive_status():
     """Quick look at each connected Tesla drive (no deep scan): label, space, event counts, newest event."""
     out = []
     for root in usb_roots():
-        drive = root[:2]
-        info = {'root': root, 'drive': drive, 'label': _volume_label(drive), 'saved': 0, 'sentry': 0, 'newest': None}
+        drive = os.path.dirname(root) if MAC else root[:2]
+        info = {'root': root, 'drive': drive, 'label': os.path.basename(drive) if MAC else _volume_label(drive), 'saved': 0, 'sentry': 0, 'newest': None}
         try:
-            du = shutil.disk_usage(drive + '\\'); info['total'], info['free'] = du.total, du.free
+            du = shutil.disk_usage(root); info['total'], info['free'] = du.total, du.free
         except OSError: pass
         for kind, key in (('SavedClips', 'saved'), ('SentryClips', 'sentry')):
             try:
@@ -92,12 +107,18 @@ def drive_status():
 
 def eject_drive(drive):
     """Safely remove a Tesla drive (same as 'Eject' in File Explorer)."""
+    if MAC:
+        if drive not in [os.path.dirname(root) for root in usb_roots()]:
+            raise ValueError('Select a connected Tesla drive')
+        result = subprocess.run(['/usr/sbin/diskutil', 'eject', drive], capture_output=True, text=True, timeout=30)
+        if result.returncode: raise RuntimeError(result.stderr.strip() or 'Close files on the drive and try again.')
+        return True
     if not re.fullmatch(r'[A-Z]:', drive or '') or f'{drive}\\TeslaCam' not in usb_roots():
         raise ValueError('Not a connected Tesla drive')
     ps = f"(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{drive}').InvokeVerb('Eject')"
     si = subprocess.STARTUPINFO(); si.dwFlags |= subprocess.STARTF_USESHOWWINDOW; si.wShowWindow = 0
     subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
-                   timeout=30, creationflags=0x08000000, startupinfo=si)
+                   timeout=30, creationflags=NO_WINDOW, startupinfo=si)
     for _ in range(20):
         if not os.path.isdir(f'{drive}\\TeslaCam'): return True
         time.sleep(0.5)
@@ -105,15 +126,17 @@ def eject_drive(drive):
 
 def allowed_read(p):
     p = norm(p)
-    roots = [LIBRARY] + usb_roots() + [r for r in IMPORT_SOURCES]
-    return any(p == norm(r) or p.startswith(norm(r) + os.sep) for r in roots)
+    def contains(root):
+        root = norm(root)
+        return p == root or p.startswith(root + os.sep)
+    return contains(LIBRARY) or any(contains(r) for r in IMPORT_SOURCES.copy()) or any(contains(r) for r in usb_roots())
 
 def allowed_delete(p):
     """Only things inside the library or on the Tesla USB, never the roots themselves."""
     p = norm(p)
     for r in [LIBRARY] + usb_roots():
         r = norm(r)
-        if p.startswith(r + os.sep) and not p.startswith(norm(HERE)):
+        if p.startswith(r + os.sep) and not any(p == norm(d) or p.startswith(norm(d) + os.sep) for d in (HERE, RES)):
             return True
     return False
 
@@ -127,6 +150,20 @@ def recycle(paths):
         if os.path.isdir(p): shutil.rmtree(p)
         elif os.path.isfile(p): os.remove(p)
     if not pc: return
+    if MAC:
+        # Use the volume's native Trash, including Finder's Put Back metadata.
+        script = '''ObjC.import('Foundation');
+function run(paths) {
+    for (const path of paths) {
+        const error = Ref();
+        const url = $.NSURL.fileURLWithPath(path);
+        if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(url, null, error))
+            throw Error(ObjC.unwrap(error[0].localizedDescription));
+    }
+}'''
+        subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', '-e', script, '--', *pc],
+                       check=True, capture_output=True, text=True)
+        return
     # Windows shell call (SHFileOperation) - same as Explorer's Delete, silent, no console window
     import ctypes
     from ctypes import wintypes
@@ -157,7 +194,7 @@ def dir_size(p):
 def scan_event_folder(path, name=None):
     """Describe one event folder: Tesla clip segments (grouped by start time), photos, other files."""
     segs, photos, videos, others, meta = {}, [], [], [], []
-    size, comment = 0, ''
+    size, comment, imported_from = 0, '', None
     for root, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if not d.startswith('.')]
         for f in files:
@@ -175,13 +212,15 @@ def scan_event_folder(path, name=None):
                 s['size'] += sz
             elif f.lower() == 'event.json':
                 j = read_event_json(full)
-                if j: j['_dir'] = root; meta.append(j)
+                if isinstance(j, dict): j['_dir'] = root; meta.append(j)
             elif f.lower() == 'thumb.png':
                 continue
             elif f.lower() == NOTES.lower() and root == path:
                 try:
                     with open(full, encoding='utf-8-sig') as fh: txt = fh.read()
                     m2 = re.search(r'^Comment:[ \t]*(.*)$', txt, re.M); comment = m2.group(1).strip() if m2 else txt.strip()[:300]
+                    origin = re.search(r'^From: (.+)$', txt, re.M)
+                    if origin: imported_from = origin[1].strip()
                 except OSError: comment = ''
                 others.append({'path': full, 'name': f, 'size': sz})
             elif ext in PHOTO_EXT: photos.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
@@ -194,7 +233,7 @@ def scan_event_folder(path, name=None):
         'segments': seglist, 'photos': sorted(photos, key=lambda x: x['name']),
         'videos': sorted(videos, key=lambda x: x['name']), 'others': others, 'events': meta,
         'first': seglist[0]['start'] if seglist else None, 'last': seglist[-1]['start'] if seglist else None,
-        'mtime': os.path.getmtime(path), 'comment': comment,
+        'mtime': os.path.getmtime(path), 'comment': comment, 'importedFrom': imported_from,
     }
 
 YEAR_RE, MONTH_RE = re.compile(r'^\d{4}$'), re.compile(r'^\d{4}-\d{2}( .*)?$')
@@ -205,7 +244,7 @@ def scan_library():
     def walk(folder, depth):
         for n in sorted(os.listdir(folder)):
             p = os.path.join(folder, n)
-            if not os.path.isdir(p) or n.startswith(('_', '.')): continue
+            if n.startswith(('_', '.')) or os.path.islink(p) or not os.path.isdir(p) or norm(p) in (norm(HERE), norm(RES)): continue
             if depth == 0 and YEAR_RE.match(n): walk(p, 1)
             elif depth == 1 and MONTH_RE.match(n): walk(p, 2)
             else:
@@ -259,14 +298,21 @@ def start_import(src, name, date=None, comment='', separate=False, grid=False, o
     comment = re.sub(r'\s+', ' ', comment or '').strip()
     base = organized_dir(date) if organized else LIBRARY
     dest = os.path.join(base, safe_name(name + (f' - {comment}' if comment else '')))
-    # an event folder that so far only holds exported videos: put the originals into it instead of making "(2)"
-    reuse = organized and os.path.isdir(dest) and not os.path.exists(os.path.join(dest, ORIGINALS)) and \
-            all(n in (MERGED, NOTES) for n in os.listdir(dest))
-    if os.path.exists(dest) and not reuse:
-        i = 2
-        while os.path.exists(f'{dest} ({i})'): i += 1
-        dest = f'{dest} ({i})'
-    into = os.path.join(dest, ORIGINALS) if organized else dest
+    if norm(dest) == norm(src) or norm(dest).startswith(norm(src) + os.sep):
+        raise ValueError('Choose a source folder outside the import destination.')
+    with LOCK:
+        # Claim the destination before starting the worker, including the originals in an export-only event.
+        reuse = organized and os.path.isdir(dest) and not os.path.lexists(os.path.join(dest, ORIGINALS)) and all(
+            n in (MERGED, NOTES) and not os.path.islink(os.path.join(dest, n)) for n in os.listdir(dest))
+        if not reuse:
+            suffix, first = 2, dest
+            while os.path.lexists(dest):
+                dest = f'{first} ({suffix})'
+                suffix += 1
+        if not norm(dest).startswith(norm(LIBRARY) + os.sep) or not allowed_delete(dest):
+            raise ValueError('Choose a destination inside the footage library.')
+        into = os.path.join(dest, ORIGINALS) if organized else dest
+        os.makedirs(into, exist_ok=False)
     jid = uuid.uuid4().hex[:8]
     job = {'id': jid, 'src': src, 'dest': dest, 'name': os.path.basename(dest), 'state': 'counting',
            'total': 0, 'done': 0, 'files': 0, 'error': None, 'started': time.time()}
@@ -286,12 +332,13 @@ def start_import(src, name, date=None, comment='', separate=False, grid=False, o
     def run():
         try:
             items = []
-            for root, dirs, files in os.walk(src):
+            def fail_scan(error): raise error
+            for root, dirs, files in os.walk(src, onerror=fail_scan):
                 dirs[:] = [d for d in dirs if not d.startswith('.')]
                 for f in files:
                     if f.lower() in SKIP or f.startswith('._'): continue
                     full = os.path.join(root, f)
-                    items.append((full, os.path.getsize(full)))
+                    if not os.path.islink(full): items.append((full, os.path.getsize(full)))
             job['total'] = sum(s for _, s in items); job['state'] = 'copying'
             for full, sz in items:
                 target = os.path.join(into, os.path.relpath(full, src))
@@ -332,10 +379,15 @@ def make_thumb(p, width=480):
                 im.thumbnail((width, width * 2))
                 im.save(tmp, 'JPEG', quality=82)
         except ImportError:
-            ff = find_tool('ffmpeg')
-            if not ff: return None
-            subprocess.run([ff, '-v', 'error', '-y', '-i', p, '-vf', f'scale={width}:-2', '-frames:v', '1', '-f', 'mjpeg', tmp],
-                           creationflags=0x08000000, timeout=60)
+            if MAC:
+                cmd = ['/usr/bin/sips', '-s', 'format', 'jpeg', '-Z', str(width), p, '--out', tmp]
+            else:
+                ff = find_tool('ffmpeg')
+                if not ff: return None
+                cmd = [ff, '-v', 'error', '-y', '-i', p, '-vf', f'scale={width}:-2', '-frames:v', '1', '-f', 'mjpeg', tmp]
+            if subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW, timeout=60).returncode:
+                if os.path.exists(tmp): os.remove(tmp)
+                return None
         except Exception as e:
             print(f'thumb failed {p}: {e}'); return None
         if not os.path.exists(tmp): return None
@@ -343,6 +395,10 @@ def make_thumb(p, width=480):
     return out
 
 def find_tool(name):
+    if MAC:
+        for directory in ('/opt/homebrew/bin', '/usr/local/bin'):
+            tool = shutil.which(name, path=directory)
+            if tool: return tool
     for root, _, files in os.walk(os.path.join(HERE, 'bin')):
         if f'{name}.exe' in files: return os.path.join(root, f'{name}.exe')
     return shutil.which(name)
@@ -351,7 +407,7 @@ def probe_duration(path):
     fp = find_tool('ffprobe')
     try:
         r = subprocess.run([fp, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path],
-                           capture_output=True, text=True, timeout=30, creationflags=0x08000000)
+                           capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
         return float(r.stdout.strip())
     except Exception: return 60.0
 
@@ -366,24 +422,26 @@ def run_ffmpeg(args, job, total_sec, base_done, weight):
     """Run ffmpeg, updating job['done'] (0..100) from its -progress output."""
     ff = find_tool('ffmpeg')
     p = subprocess.Popen([ff, '-hide_banner', '-v', 'error', '-y', '-progress', 'pipe:1', '-nostats'] + args,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=0x08000000)
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', creationflags=NO_WINDOW)
     job['_proc'] = p
+    error = ''
     for line in p.stdout:
         if line.startswith('out_time_us=') and total_sec > 0:
             try: job['done'] = min(99.0, base_done + weight * int(line.split('=')[1]) / 1e6 / total_sec)
             except ValueError: pass
-    err = p.stderr.read(); p.wait()
-    if p.returncode != 0: raise RuntimeError(err.strip().splitlines()[-1] if err.strip() else f'ffmpeg failed ({p.returncode})')
+        elif '=' not in line and line.strip(): error = line.strip()
+    p.stdout.close()
+    if p.wait() != 0: raise RuntimeError(error or f'ffmpeg failed ({p.returncode})')
 
 def start_export(segs, out_dir, title, separate, grid, stem=None):
-    if not find_tool('ffmpeg'): raise RuntimeError('ffmpeg not found in _dashboard\\bin')
+    if not find_tool('ffmpeg'): raise RuntimeError('Install FFmpeg to merge or export video. On macOS, run brew install ffmpeg.')
     for s in segs:
         for p in s['cams'].values():
             if not allowed_read(p) or not os.path.isfile(p): raise ValueError(f'Not allowed / missing: {p}')
-    if not norm(out_dir).startswith(norm(LIBRARY) + os.sep): raise ValueError('Exports must go inside the library')
+    if not allowed_delete(out_dir) or not norm(out_dir).startswith(norm(LIBRARY) + os.sep): raise ValueError('Exports must go inside the library')
     os.makedirs(out_dir, exist_ok=True)
     first, last = segs[0]['start'], segs[-1]['start']
-    stem = stem or safe_name(f'{title} - {first}' + (f' to {last[11:]}' if last != first else ''))
+    stem = safe_name(stem or (f'{title} - {first}' + (f' to {last[11:]}' if last != first else '')))
     jid = uuid.uuid4().hex[:8]
     job = {'id': jid, 'kind': 'export', 'name': stem, 'src': f'{len(segs)} clips', 'dest': out_dir, 'state': 'preparing',
            'total': 100, 'done': 0, 'files': 0, 'outputs': [], 'error': None, 'started': time.time()}
@@ -425,7 +483,8 @@ def start_export(segs, out_dir, title, separate, grid, stem=None):
                 job['step'] = '4-camera grid'
                 base = inputs + ['-filter_complex', flt, '-map', '[v]', '-movflags', '+faststart']
                 try:
-                    try: run_ffmpeg(base + ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '23', '-b:v', '0', out], job, tot, done_w, step_w * 3)
+                    hw = ['-c:v', 'h264_videotoolbox', '-b:v', '8M'] if MAC else ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '23', '-b:v', '0']
+                    try: run_ffmpeg(base + hw + [out], job, tot, done_w, step_w * 3)
                     except RuntimeError:
                         job['step'] = '4-camera grid (CPU)'
                         run_ffmpeg(base + ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', out], job, tot, done_w, step_w * 3)
@@ -441,6 +500,9 @@ def start_export(segs, out_dir, title, separate, grid, stem=None):
     return {k: v for k, v in job.items() if not k.startswith('_')}
 
 # ---------------------------------------------------------------- HTTP
+UI_FILES = {'/' + os.path.relpath(os.path.join(root, name), RES).replace(os.sep, '/'): os.path.join(root, name)
+            for root, _, names in os.walk(os.path.join(RES, 'ui')) for name in names}
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -454,24 +516,32 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path in ('/', '/index.html'):
                 with open(os.path.join(RES, 'index.html'), encoding='utf-8') as f:
-                    html = f.read().replace('__TOKEN__', TOKEN).replace('__LIBRARY__', json.dumps(LIBRARY))
+                    html = f.read().replace('__HAS_FFMPEG__', json.dumps(bool(find_tool('ffmpeg')))).replace('__TOKEN__', TOKEN).replace('__LIBRARY__', json.dumps(LIBRARY).replace('<', r'\u003c')).replace('__PATH_SEP__', json.dumps(os.sep)).replace('__TRASH__', 'Trash' if MAC else 'Recycle Bin')
                 b = html.encode()
                 self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+            elif u.path in UI_FILES:
+                import mimetypes
+                with open(UI_FILES[u.path], 'rb') as asset: data = asset.read()
+                self.send_response(200)
+                self.send_header('Content-Type', mimetypes.guess_type(u.path)[0] or 'application/octet-stream')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
             elif u.path == '/api/library': self.send_json({'library': LIBRARY, 'events': scan_library()})
             elif u.path == '/api/drives': self.send_json(drive_status())
             elif u.path == '/api/usb':self.send_json({'roots': usb_roots(), 'events': scan_usb()})
             elif u.path == '/api/version': self.send_json({'version': VERSION, 'pid': os.getpid()})
             elif u.path == '/api/ping':
                 global LAST_PING; LAST_PING = time.time(); self.send_json({'ok': True})
-            elif u.path == '/api/jobs': self.send_json([{k: v for k, v in j.items() if not k.startswith('_')} for j in JOBS.values()])
+            elif u.path == '/api/jobs': self.send_json([{k: v for k, v in j.copy().items() if not k.startswith('_')} for j in list(JOBS.values())])
             elif u.path == '/media': self.serve_file(q.get('p', [''])[0])
             elif u.path == '/thumb':
                 p = q.get('p', [''])[0]
                 if not p or not allowed_read(p) or not os.path.isfile(p): return self.send_error(404)
                 t = make_thumb(p)
                 if not t: return self.serve_file(p)                 # no thumbnailer: send the photo itself
-                data = open(t, 'rb').read()
+                with open(t, 'rb') as f: data = f.read()
                 self.send_response(200); self.send_header('Content-Type', 'image/jpeg')
                 self.send_header('Cache-Control', 'max-age=86400'); self.send_header('Content-Length', str(len(data)))
                 self.end_headers(); self.wfile.write(data)
@@ -488,10 +558,18 @@ class H(BaseHTTPRequestHandler):
         start, end = 0, size - 1
         rng = self.headers.get('Range')
         if rng and rng.startswith('bytes='):
-            a, _, b = rng[6:].partition('-')
-            if a: start = int(a); end = int(b) if b else size - 1
-            else: start = size - int(b)
-            end = min(end, size - 1)
+            match = re.fullmatch(r'bytes=(\d*)-(\d*)', rng)
+            if match and any(match.groups()):
+                a, b = match.groups()
+                start = int(a) if a else max(0, size - int(b))
+                end = min(int(b), end) if a and b else end
+            else:
+                start = size
+            if start > end:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.end_headers()
+                return
             self.send_response(206); self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
         else:
             self.send_response(200)
@@ -518,13 +596,13 @@ class H(BaseHTTPRequestHandler):
                 self.send_json({'ok': True, 'deleted': len(paths), 'permanent': any(is_usb(p) for p in paths)})
             elif u == '/api/import':
                 src = (body.get('src') or '').strip().strip('"')
-                IMPORT_SOURCES.add(src)
                 job = start_import(src, body.get('name') or os.path.basename(src.rstrip('\\/')), date=body.get('date'),
                                    comment=body.get('comment', ''), separate=bool(body.get('separate')),
                                    grid=bool(body.get('grid')), organized=bool(body.get('organized')))
+                IMPORT_SOURCES.add(src)
                 self.send_json(job)
             elif u == '/api/quit':                # a newer version is starting
-                if any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in JOBS.values()):
+                if any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in list(JOBS.values())):
                     return self.send_json({'error': 'busy'}, 409)
                 self.send_json({'ok': True})
                 threading.Timer(0.3, lambda: os._exit(0)).start()
@@ -536,13 +614,20 @@ class H(BaseHTTPRequestHandler):
                                             bool(body.get('separate', True)), bool(body.get('grid'))))
             elif u == '/api/reveal':
                 p = body.get('path', '')
-                if allowed_read(p): subprocess.Popen(['explorer', '/select,', p] if os.path.isfile(p) else ['explorer', p])
+                if not allowed_read(p) or not os.path.exists(p): return self.send_error(404)
+                if MAC:
+                    subprocess.Popen(['/usr/bin/open', '-R', p] if os.path.isfile(p) else ['/usr/bin/open', p])
+                else:
+                    subprocess.Popen(['explorer', '/select,', p] if os.path.isfile(p) else ['explorer', p])
                 self.send_json({'ok': True})
             else: self.send_error(404)
         except Exception as e: self.send_json({'error': str(e)}, 500)
 
 def open_window(url):
     """Open the dashboard in its own app window (Chrome or Edge, no tabs/address bar); fall back to the browser."""
+    if MAC:
+        subprocess.Popen(['/usr/bin/open', url])
+        return
     for exe in (r'C:\Program Files\Google\Chrome\Application\chrome.exe',
                 r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
                 os.path.expandvars(r'%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe'),
@@ -567,7 +652,7 @@ def running_version():
 
 def _port_owner():
     try:
-        out = subprocess.run(['netstat', '-ano', '-p', 'TCP'], capture_output=True, text=True, timeout=10, creationflags=0x08000000).stdout
+        out = subprocess.run(['netstat', '-ano', '-p', 'TCP'], capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout
         for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 5 and parts[1].endswith(f':{PORT}') and parts[3] == 'LISTENING': return int(parts[4])
@@ -585,13 +670,13 @@ def replace_old_instance():
         urllib.request.urlopen(req, timeout=3); asked = True
     except Exception as e:
         if getattr(e, 'code', None) == 409: return False          # it is busy importing/exporting: keep it
-    if not asked:
+    if not asked and os.name == 'nt':
         pid = _port_owner()
         if pid:
             out = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'], capture_output=True, text=True,
-                                 creationflags=0x08000000).stdout.lower()
+                                 creationflags=NO_WINDOW).stdout.lower()
             if 'tesla footage' in out or 'python' in out:          # only ever stop our own app
-                subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True, creationflags=0x08000000)
+                subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True, creationflags=NO_WINDOW)
     for _ in range(30):
         if running_version() is None: return True
         time.sleep(0.2)
@@ -606,7 +691,7 @@ def idle_watchdog(limit=120):
     """Exe mode: quit when no dashboard page has pinged for `limit` seconds and nothing is copying/exporting."""
     while True:
         time.sleep(15)
-        busy = any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in JOBS.values())
+        busy = any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in list(JOBS.values()))
         if not busy and time.time() - LAST_PING > limit:
             print('No dashboard window open - exiting.'); os._exit(0)
 

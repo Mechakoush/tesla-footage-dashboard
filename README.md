@@ -1,6 +1,6 @@
 # Tesla Footage Dashboard
 
-A small local Windows app for reviewing Tesla dashcam and Sentry footage. You can:
+A local Windows and macOS app for reviewing Tesla dashcam and Sentry footage. You can:
 
 - browse an organized footage library;
 - watch all four cameras in sync, seamlessly across clips;
@@ -8,13 +8,13 @@ A small local Windows app for reviewing Tesla dashcam and Sentry footage. You ca
 - export continuous videos;
 - import events from the Tesla USB drive or any folder (a NAS too), with an optional comment.
 
-Everything runs on your own PC. The server only listens on `127.0.0.1`, and no footage leaves the machine.
+The app serves footage on `127.0.0.1`. Playback and imports work offline. The optional street map requests tiles from Esri for the area you view.
 
 ---
 
 ## Features
 
-### Library (D:)
+### Library
 - **Organized by date.** Events live in `Year\YYYY-MM Month\<event>` folders. The list is grouped by month ("June 2026 · 3 events").
 - **Event detail.** It shows:
   - the event's Tesla info (reason, time, place, map);
@@ -40,13 +40,13 @@ Everything runs on your own PC. The server only listens on `127.0.0.1`, and no f
   - In the event's clip table: tick boxes, click rows, or Shift-click a range. Then use **Delete selected**.
   - In the player: **⟦ Mark start** / **Mark end ⟧** (keys `I` / `O`), or Ctrl/Shift-click timeline bars. Then use **Delete selected** (or the `Delete` key).
 - **Tesla USB:** delete a whole event, or a **whole day** with 🗑 *Delete day*.
-- Files on the PC go to the **Recycle Bin**. Restoring a file puts it back in its folder.
-- Files on the Tesla USB are deleted **permanently**, because USB drives have no Recycle Bin. Every delete asks first.
+- Library deletions go to **Trash** on macOS or the **Recycle Bin** on Windows.
+- Files on the Tesla USB are deleted **permanently** after confirmation.
 
 ### Tesla USB
-- **Live detection:** a banner appears as soon as a Tesla drive (`?:\TeslaCam`) is plugged in. There's a ⏏ **Eject** button too.
+- **Live detection:** a banner appears as soon as a Tesla drive with a top-level `TeslaCam` folder is plugged in. There's a ⏏ **Eject** button too.
 - **Map of every Saved/Sentry event,** read from each event's `event.json`. It has filters and a list grouped by day. The scroll position, map view and filters are kept when the list refreshes.
-- **⤓ Import on each event.** This opens the import dialog. The button then shows *Copying %*, *Merging %* and finally *✓ On PC*.
+- **⤓ Import on each event.** This opens the import dialog. The button then shows *Copying %*, *Merging %* and finally *✓ In library*.
 
 ### Import
 The dialog asks for:
@@ -61,7 +61,7 @@ The **Import** tab also copies any folder (for example `\\NAS\share\...`) into t
 ### Export
 From the player you can join a range of clips into:
 - one video per camera, losslessly (`-c copy`);
-- and/or a 2×2 4-camera video, encoded on an NVIDIA GPU (NVENC) or on the CPU (libx264).
+- and/or a 2×2 4-camera video, encoded using VideoToolbox on Mac or NVENC on Windows, with a libx264 CPU fallback.
 
 Exports go to the event's own `Merged videos` folder.
 
@@ -82,13 +82,15 @@ Exports go to the event's own `Merged videos` folder.
   _dashboard\                               this repo
     server.py                               the app (Python standard library; Pillow optional)
     index.html                              the page
+    ui/                                     styles, player logic and bundled Leaflet 1.9.4
+    macos/ and build_mac.py                 Mac launcher and packaging
     build_exe.py                            builds Tesla Footage.exe
     bin\ffmpeg\...                          ffmpeg for merging/exports            (not in git)
     .thumbs\                                photo thumbnail cache, safe to delete (not in git)
     dashboard.log                           log when run as the exe             (not in git)
 ```
 
-- **The library** is the folder that contains `_dashboard`, or the folder the exe is in.
+- **On Windows**, the library is the folder that contains `_dashboard`, or the folder the exe is in. **On Mac**, it defaults to `~/Movies/Tesla Footage`. Set `TESLA_FOOTAGE_LIBRARY` to use another folder when launching from a terminal.
 - **Folder rules:**
   - Folders starting with `_` or `.` are ignored.
   - A 4-digit folder is a year, and `YYYY-MM ...` is a month.
@@ -97,7 +99,15 @@ Exports go to the event's own `Merged videos` folder.
 
 ---
 
-## Run
+## Run on macOS
+
+Choose the Apple silicon (`aarch64`) or Intel (`x86_64`) ZIP for macOS 12 or later. Unzip it, drag **Tesla Footage.app** to Applications and open it. The app includes Python and opens your default browser. Look in **Apple menu → About This Mac** for the chip type. These development builds do not have Developer ID signing or Apple notarization. If Gatekeeper blocks a build you trust, review it in **System Settings → Privacy & Security** after the first launch attempt.
+
+Plug in a mounted drive containing `TeslaCam`, or use **Import → Import a folder** for footage stored elsewhere. The app stores footage in `~/Movies/Tesla Footage` and writes its log and thumbnail cache under `~/Library/Application Support/Tesla Footage`. Finder may ask for access to removable volumes. On macOS, library deletions use Trash and **Open folder** uses Finder. The app permanently deletes USB footage only after confirmation.
+
+For merged videos and exports, install FFmpeg with `brew install ffmpeg`, then refresh the dashboard. Both Homebrew install locations are recognized. Original footage import, playback and photo thumbnails work without FFmpeg.
+
+## Run on Windows
 
 Double-click **Tesla Footage.exe**. It opens in its own app window (Chrome or Edge in app mode). Launching it again while it's running just opens another window.
 
@@ -124,7 +134,15 @@ python server.py --auto-exit      # quit when no window is open, like the exe
 
 ---
 
-## Build the exe
+## Build the Mac app
+
+Use Python 3.12+ for packaging. On macOS, install the Xcode Command Line Tools and run `python3 build_mac.py`. On Linux, install `ziglang==0.13.0` in a build virtual environment and run the same command with that interpreter. The builder downloads SHA-256-pinned Apple silicon and Intel CPython runtimes, compiles each Finder launcher, and writes both archives to `.build/mac/`. Use `--arch aarch64` or `--arch x86_64` for a single build.
+
+## Test
+
+Run `python3 -m unittest discover -s tests -v` with Python 3.12+. For the browser smoke test, install Playwright, Chromium and FFmpeg with ffprobe, then run `python3 tests/browser_smoke.py`. Set `CHROMIUM` to a browser executable if needed. The smoke test creates a temporary footage library and checks import integrity, playback, export and layout.
+
+## Build the Windows exe
 
 ```
 python -m venv .build\venv
@@ -132,7 +150,7 @@ python -m venv .build\venv
 .build\venv\Scripts\python build_exe.py
 ```
 
-This writes `Tesla Footage.exe` into the library folder. Rebuild after changing `server.py` or `index.html`.
+This writes `Tesla Footage.exe` into the library folder. Rebuild after changing the server, HTML or UI assets.
 - Each build carries a build id, which is how the version handoff works.
 - If the app is open while you build, the old exe is renamed to `Tesla Footage.exe.old`.
 - Pillow is bundled for photo thumbnails. Without it, thumbnails fall back to ffmpeg, and then to the original photo.
@@ -144,8 +162,8 @@ This writes `Tesla Footage.exe` into the library folder. Rebuild after changing 
 ## Safety
 
 - **API token:** the API needs a per-run token embedded in the page, so other websites can't call it.
-- **Reading:** files can only be read from the library, Tesla USB drives (`?:\TeslaCam`) and folders you chose to import.
-- **Deleting:** only inside the library or on a Tesla USB. Never the dashboard itself or a drive root. PC deletes use the Windows Recycle Bin.
+- **Reading:** files can only be read from the library, Tesla USB drives with a top-level `TeslaCam` folder and folders you chose to import.
+- **Deleting:** only inside the library or on a Tesla USB. Never the dashboard itself or a drive root. Local deletes use Trash or the Windows Recycle Bin.
 - **Writing:** imports and exports are only written inside the library.
 - **Import never changes or removes anything on the source.**
 
