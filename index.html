@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tesla Footage Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --b: #1e6fd9; --bg: #f4f6f9; --line: #e2e6eb; --red: #d92d20; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d2330; background: var(--bg); }
+  header { display: flex; align-items: center; gap: 18px; padding: 0 18px; height: 52px; background: #fff; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; }
+  .tabs { display: flex; gap: 4px; }
+  .tab { padding: 7px 14px; border-radius: 7px; cursor: pointer; font-size: 14px; color: #555; }
+  .tab.on { background: #e8f0fd; color: var(--b); font-weight: 600; }
+  header .sp { flex: 1; }
+  header .lib { font-size: 12px; color: #778; }
+  button { font: inherit; font-size: 13px; border: 1px solid #ccd2da; background: #fff; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover { background: #f0f3f7; }
+  button.pri { background: var(--b); color: #fff; border-color: var(--b); }
+  button.pri:hover { background: #185bb3; }
+  button.del { color: var(--red); border-color: #f0c4c0; }
+  button.del:hover { background: var(--red); color: #fff; border-color: var(--red); }
+  button:disabled { opacity: .5; cursor: default; }
+  main { height: calc(100% - 52px); }
+  .view { display: none; height: 100%; }
+  .view.on { display: flex; }
+
+  /* library */
+  #libList { width: 380px; overflow-y: auto; background: #fff; border-right: 1px solid var(--line); flex: none; }
+  .card { padding: 12px 16px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .card:hover { background: #f7f9fc; }
+  .card.sel { background: #e8f0fd; }
+  .card .n { font-weight: 650; font-size: 14px; }
+  .card .m { color: #667; font-size: 12px; margin-top: 3px; }
+  .card .chips { margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; }
+  .chip { font-size: 11px; background: #eef1f5; border-radius: 10px; padding: 2px 8px; color: #445; }
+  #libDetail { flex: 1; overflow-y: auto; padding: 20px 26px; }
+  #libDetail h2 { margin: 0 0 4px; font-size: 20px; }
+  .muted { color: #667; font-size: 13px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+  table.segs { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; border-radius: 8px; overflow: hidden; }
+  table.segs th, table.segs td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+  table.segs th { background: #f7f9fc; font-weight: 600; color: #556; }
+  table.segs tr:hover td { background: #fafcff; }
+  table.segs tr.flag td { background: #fff4f2; }
+  h3 { margin: 22px 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: #556; }
+  .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .ph { position: relative; background: #ddd; border-radius: 6px; overflow: hidden; aspect-ratio: 4/3; }
+  .ph img { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; display: block; }
+  .ph button { position: absolute; top: 4px; right: 4px; padding: 2px 7px; font-size: 12px; opacity: 0; }
+  .ph:hover button { opacity: 1; }
+  .files li { margin: 4px 0; font-size: 13px; }
+  .empty { color: #889; padding: 40px; text-align: center; }
+
+  /* usb */
+  #usbSide { width: 380px; overflow-y: auto; background: #fff; border-right: 1px solid var(--line); flex: none; font-size: 13px; }
+  #usbMap { flex: 1; }
+  .filters { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .filters label { display: flex; align-items: center; gap: 7px; padding: 2px 0; cursor: pointer; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px #999; display: inline-block; flex: none; }
+  .cnt { margin-left: auto; color: #889; }
+  .uitem { padding: 7px 14px; border-bottom: 1px solid #eef0f3; display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+  .uitem:hover { background: #f5f8fd; }
+  .uitem .t { font-weight: 600; }
+  .uitem .w { color: #667; font-size: 12px; }
+  .uitem .acts { margin-left: auto; display: flex; gap: 4px; flex: none; }
+  .uitem .acts button { padding: 2px 7px; font-size: 12px; }
+  .uitem.done { opacity: .55; }
+  .leaflet-popup-content { font-size: 13px; }
+
+  /* import */
+  #vImport { flex-direction: column; padding: 24px 30px; overflow-y: auto; gap: 18px; }
+  .box { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; max-width: 900px; }
+  .box h2 { margin: 0 0 6px; font-size: 16px; }
+  .box input[type=text] { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid #ccd2da; border-radius: 6px; margin: 4px 0 10px; }
+  .job { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .bar { height: 6px; background: #eef1f5; border-radius: 3px; overflow: hidden; margin-top: 5px; }
+  .bar i { display: block; height: 100%; background: var(--b); }
+
+  /* player */
+  #player { position: fixed; inset: 0; background: rgba(10,12,16,.97); display: none; flex-direction: column; color: #eee; z-index: 2000; }
+  #ptop { display: flex; align-items: center; gap: 14px; padding: 10px 16px; font-size: 14px; }
+  #ptop .x { margin-left: auto; font-size: 26px; cursor: pointer; color: #aaa; line-height: 1; }
+  #grid { flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 4px; padding: 0 16px; min-height: 0; }
+  #grid.solo { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+  #grid.solo .cell:not(.big) { display: none; }
+  .cell { position: relative; background: #000; min-height: 0; cursor: zoom-in; }
+  .cell video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cell .lbl { position: absolute; left: 8px; top: 6px; font-size: 12px; background: rgba(0,0,0,.55); padding: 2px 7px; border-radius: 4px; }
+  .cell .miss { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: #888; font-size: 13px; }
+  #pbar { padding: 10px 16px 14px; display: flex; flex-direction: column; gap: 8px; }
+  #tl { position: relative; height: 26px; }
+  #seek { width: 100%; margin: 0; position: absolute; top: 6px; }
+  #evmark { position: absolute; top: 0; width: 3px; height: 26px; background: #ff3b30; pointer-events: none; display: none; }
+  #ctrls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+  #ctrls button, #ctrls select { background: #2a2f38; color: #eee; border: 1px solid #444; border-radius: 5px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+  #ctrls button:hover { background: #3a4150; }
+  #ctrls button.del { color: #ff8a80; border-color: #6b2b27; }
+  #ctrls button.del:hover { background: var(--red); color: #fff; }
+  #clock { font-variant-numeric: tabular-nums; min-width: 190px; }
+  #ctrls .sp { flex: 1; }
+
+  #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 2100; cursor: zoom-out; }
+  #lightbox img { max-width: 94%; max-height: 94%; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 14px; display: none; z-index: 3000; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚗 Tesla Footage</h1>
+  <div class="tabs">
+    <div class="tab on" data-v="vLib">Library (D:)</div>
+    <div class="tab" data-v="vUsb">Tesla USB</div>
+    <div class="tab" data-v="vImport">Import</div>
+  </div>
+  <span class="sp"></span>
+  <span class="lib" id="libPath"></span>
+  <button id="refresh" title="Rescan">⟳ Refresh</button>
+</header>
+<main>
+  <section class="view on" id="vLib">
+    <div id="libList"></div>
+    <div id="libDetail"><div class="empty">Pick an event on the left.</div></div>
+  </section>
+  <section class="view" id="vUsb">
+    <div id="usbSide"><div class="empty">Scanning the Tesla USB…</div></div>
+    <div id="usbMap"></div>
+  </section>
+  <section class="view" id="vImport">
+    <div class="box">
+      <h2>Import a folder</h2>
+      <div class="muted">Copies a whole folder (Tesla clips, photos, anything) into your library. Works with NAS paths too, e.g. <code>\\KoushMedia\Koush Media\Stuff\Stuff\Tesla Accident</code>. The original is left untouched.</div>
+      <label style="display:block;margin-top:12px;font-size:13px">Folder to import</label>
+      <input type="text" id="impSrc" placeholder="Paste a folder path, e.g. \\KoushMedia\Koush Media\Stuff\Stuff\...">
+      <label style="font-size:13px">Name in library</label>
+      <input type="text" id="impName" placeholder="e.g. 2023-05-27 Major crash">
+      <button class="pri" id="impGo">Import</button>
+    </div>
+    <div class="box">
+      <h2>From the Tesla USB</h2>
+      <div class="muted">Go to the <b>Tesla USB</b> tab and press <b>⤓ Import</b> on any event. It's copied here with a readable name.</div>
+    </div>
+    <div class="box">
+      <h2>Imports</h2>
+      <div id="jobs" class="muted">No imports yet.</div>
+    </div>
+  </section>
+</main>
+
+<div id="player">
+  <div id="ptop"><div id="ptitle"></div><span class="x" id="pclose" title="Close (Esc)">×</span></div>
+  <div id="grid"></div>
+  <div id="pbar">
+    <div id="tl"><input type="range" id="seek" min="0" max="60" step="0.1" value="0"><div id="evmark"></div></div>
+    <div id="ctrls">
+      <button id="bprev" title="Previous clip">⏮</button>
+      <button id="bback">−5s</button>
+      <button id="bplay" style="min-width:76px">▶ Play</button>
+      <button id="bfwd">+5s</button>
+      <button id="bnext" title="Next clip">⏭</button>
+      <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
+      <select id="segsel"></select>
+      <button id="bev" title="Jump to event moment">⚑ Event</button>
+      <span id="clock"></span>
+      <span class="sp"></span>
+      <button class="del" id="bdelseg" title="Delete this 1-minute clip (all cameras)">🗑 Delete this clip</button>
+    </div>
+  </div>
+</div>
+<div id="lightbox"><img></div>
+<div id="toast"></div>
+
+<script>
+const TOKEN = '__TOKEN__';
+const LIBRARY = __LIBRARY__;
+const $ = s => document.querySelector(s);
+const api = async (url, body) => {
+  const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN }, body: JSON.stringify(body) } : {});
+  const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || r.statusText); return j;
+};
+const media = p => '/media?p=' + encodeURIComponent(p);
+const toast = (m, ms = 3500) => { const t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', ms); };
+const MB = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
+const segDate = s => new Date(s.replace(/_(\d\d)-(\d\d)-(\d\d)$/, 'T$1:$2:$3'));
+const fmtD = d => d.toLocaleString('en-CA', { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const fmtT = d => d.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+$('#libPath').textContent = LIBRARY;
+
+const REASONS = [
+  { key: 'panic',  label: 'Strong impact (Sentry)',  color: '#b00020', t: r => r.startsWith('sentry_panic_accel') },
+  { key: 'aeb',    label: 'Emergency braking',       color: '#ff3b30', t: r => r === 'vehicle_auto_emergency_braking' },
+  { key: 'handle', label: 'Door handle pulled',      color: '#8e44ad', t: r => r === 'sentry_locked_handle_pulled' },
+  { key: 'aware',  label: 'Minor bump (Sentry)',     color: '#ff9500', t: r => r.startsWith('sentry_aware_accel') },
+  { key: 'tap',    label: 'Dashcam icon tapped',     color: '#00a39a', t: r => r === 'user_interaction_dashcam_icon_tapped' },
+  { key: 'honk',   label: 'Honk',                    color: '#1e6fd9', t: r => r === 'user_interaction_honk' },
+  { key: 'object', label: 'Person/object nearby',    color: '#8a8a8a', t: r => r === 'sentry_aware_object_detection' },
+  { key: 'other',  label: 'Other',                   color: '#333',    t: () => true },
+];
+const reasonOf = r => REASONS.find(x => x.t(r || ''));
+const force = r => { const m = (r || '').match(/accel_([\d.]+)/); return m ? ` (force ${(+m[1]).toFixed(2)})` : ''; };
+
+// ---------------------------------------------------------------- tabs
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === t.dataset.v));
+  if (t.dataset.v === 'vUsb') { loadUsb(); setTimeout(() => usbMap && usbMap.invalidateSize(), 50); }
+  if (t.dataset.v === 'vImport') pollJobs();
+});
+$('#refresh').onclick = () => { loadLib(); usbLoaded = false; if ($('#vUsb').classList.contains('on')) loadUsb(); };
+
+// ---------------------------------------------------------------- delete
+async function del(paths, what) {
+  const onUsb = paths.some(p => !p.toLowerCase().startsWith(LIBRARY.toLowerCase()));
+  const msg = onUsb
+    ? `Delete ${what} from the Tesla USB?\n\nUSB drives have no Recycle Bin, so this is PERMANENT.`
+    : `Delete ${what}?\n\nIt goes to the Recycle Bin, so you can still restore it.`;
+  if (!confirm(msg)) return false;
+  try { await api('/api/delete', { paths }); toast(onUsb ? `Deleted ${what}.` : `Moved ${what} to the Recycle Bin.`); return true; }
+  catch (e) { alert('Delete failed: ' + e.message); return false; }
+}
+
+// ---------------------------------------------------------------- library
+let LIB = [], selLib = null;
+async function loadLib(keep) {
+  $('#libList').innerHTML = '<div class="empty">Scanning…</div>';
+  LIB = (await api('/api/library')).events;
+  LIB.sort((a, b) => (b.first || '').localeCompare(a.first || ''));
+  const L = $('#libList'); L.innerHTML = '';
+  if (!LIB.length) L.innerHTML = '<div class="empty">Library is empty. Use Import.</div>';
+  LIB.forEach(ev => {
+    const d = document.createElement('div'); d.className = 'card'; d.dataset.path = ev.path;
+    const when = ev.first ? fmtD(segDate(ev.first)) : '';
+    const reasons = [...new Set(ev.events.map(m => reasonOf(m.reason).label))];
+    d.innerHTML = `<div class="n">${esc(ev.name)}</div><div class="m">${when}${ev.first && ev.last !== ev.first ? ' → ' + fmtT(segDate(ev.last)) : ''}</div>
+      <div class="chips"><span class="chip">🎞 ${ev.segments.length} clips</span>${ev.photos.length ? `<span class="chip">📷 ${ev.photos.length}</span>` : ''}${ev.videos.length ? `<span class="chip">🎬 ${ev.videos.length} other</span>` : ''}<span class="chip">${MB(ev.size)}</span>${reasons.map(r => `<span class="chip">${esc(r)}</span>`).join('')}</div>`;
+    d.onclick = () => showLib(ev);
+    L.appendChild(d);
+  });
+  const again = keep && LIB.find(e => e.path === keep);
+  if (again) showLib(again); else $('#libDetail').innerHTML = '<div class="empty">Pick an event on the left.</div>';
+}
+function showLib(ev) {
+  selLib = ev;
+  document.querySelectorAll('.card').forEach(c => c.classList.toggle('sel', c.dataset.path === ev.path));
+  const D = $('#libDetail');
+  const evTimes = ev.events.map(m => ({ t: new Date(m.timestamp), m }));
+  const flagged = s => { const a = segDate(s.start), b = new Date(a.getTime() + 61000); return evTimes.find(x => x.t >= a && x.t < b); };
+  D.innerHTML = `
+    <h2>${esc(ev.name)}</h2>
+    <div class="muted">${ev.first ? fmtD(segDate(ev.first)) + ' → ' + fmtT(segDate(ev.last)) + ' · ' : ''}${ev.segments.length} clips · ${MB(ev.size)}</div>
+    ${ev.events.map(m => `<div class="muted" style="margin-top:4px"><span class="dot" style="background:${reasonOf(m.reason).color};vertical-align:-1px"></span> ${reasonOf(m.reason).label}${force(m.reason)} at ${fmtT(new Date(m.timestamp))} · ${esc([m.street, m.city].filter(Boolean).join(', '))}</div>`).join('')}
+    <div class="row">
+      ${ev.segments.length ? '<button class="pri" id="dPlay">▶ Play all clips</button>' : ''}
+      <button id="dOpen">📂 Open folder</button>
+      <span style="flex:1"></span>
+      <button class="del" id="dDel">🗑 Delete whole event</button>
+    </div>
+    ${ev.segments.length ? `<h3>Clips (each is 1 minute, all cameras)</h3>
+    <table class="segs"><tr><th>Start</th><th>Folder</th><th>Cameras</th><th>Size</th><th></th></tr>
+    ${ev.segments.map((s, i) => { const f = flagged(s); return `<tr class="${f ? 'flag' : ''}"><td>${fmtT(segDate(s.start))}${f ? ` <b style="color:#d92d20">⚑ ${reasonOf(f.m.reason).label}</b>` : ''}</td><td class="muted">${esc(s.sub || '—')}</td><td>${Object.keys(s.cams).length}</td><td>${MB(s.size)}</td>
+      <td style="text-align:right;white-space:nowrap"><button data-play="${i}">▶</button> <button class="del" data-dseg="${i}">🗑</button></td></tr>`; }).join('')}
+    </table>` : ''}
+    ${ev.videos.length ? `<h3>Other videos</h3><ul class="files">${ev.videos.map((v, i) => `<li><a href="${media(v.path)}" target="_blank">${esc(v.name)}</a> <span class="muted">${MB(v.size)}</span> <button class="del" data-dvid="${i}" style="padding:1px 6px">🗑</button></li>`).join('')}</ul>` : ''}
+    ${ev.photos.length ? `<h3>Photos (${ev.photos.length})</h3><div class="photos">${ev.photos.map((p, i) => `<div class="ph"><img loading="lazy" src="${media(p.path)}" data-big="${media(p.path)}" title="${esc(p.name)}"><button class="del" data-dph="${i}">🗑</button></div>`).join('')}</div>` : ''}
+    ${ev.others.length ? `<h3>Other files</h3><ul class="files">${ev.others.map((o, i) => `<li>${esc(o.name)} <span class="muted">${MB(o.size)}</span> <button class="del" data-doth="${i}" style="padding:1px 6px">🗑</button></li>`).join('')}</ul>` : ''}`;
+  const P = $('#dPlay'); if (P) P.onclick = () => openPlayer(libToPlayer(ev), 0, 0, false);
+  $('#dOpen').onclick = () => api('/api/reveal', { path: ev.path });
+  $('#dDel').onclick = async () => { if (await del([ev.path], `the whole event "${ev.name}" (${MB(ev.size)})`)) loadLib(); };
+  D.querySelectorAll('[data-play]').forEach(b => b.onclick = () => openPlayer(libToPlayer(ev), +b.dataset.play, 0, true));
+  D.querySelectorAll('[data-dseg]').forEach(b => b.onclick = async () => { const s = ev.segments[+b.dataset.dseg]; if (await del(Object.values(s.cams), `the ${fmtT(segDate(s.start))} clip`)) loadLib(ev.path); });
+  const one = (sel, arr, label) => D.querySelectorAll(sel).forEach(b => b.onclick = async ev2 => { ev2.stopPropagation(); const it = arr[+Object.values(b.dataset)[0]]; if (await del([it.path], `"${it.name}"`)) loadLib(ev.path); });
+  one('[data-dvid]', ev.videos); one('[data-dph]', ev.photos); one('[data-doth]', ev.others);
+  D.querySelectorAll('img[data-big]').forEach(i => i.onclick = () => { $('#lightbox img').src = i.dataset.big; $('#lightbox').style.display = 'flex'; });
+}
+$('#lightbox').onclick = () => $('#lightbox').style.display = 'none';
+function libToPlayer(ev) {
+  const m = ev.events[0];
+  return { title: ev.name, segs: ev.segments, eventTs: m ? m.timestamp : null,
+           onDeleted: () => loadLib(ev.path) };
+}
+
+// ---------------------------------------------------------------- USB
+let usbLoaded = false, usbMap = null, USB = [];
+async function loadUsb() {
+  if (usbLoaded) return; usbLoaded = true;
+  const side = $('#usbSide');
+  side.innerHTML = '<div class="empty">Scanning the Tesla USB…</div>';
+  let r; try { r = await api('/api/usb'); } catch (e) { side.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  USB = r.events;
+  if (!r.roots.length) { side.innerHTML = '<div class="empty">No Tesla USB found.<br>Plug it in and press ⟳ Refresh.</div>'; return; }
+  if (!usbMap) {
+    usbMap = L.map('usbMap');
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles &copy; Esri' }).addTo(usbMap);
+  }
+  usbMap.eachLayer(l => { if (l instanceof L.CircleMarker) usbMap.removeLayer(l); });
+  const counts = {}, layers = {}, markers = new Map();
+  REASONS.forEach(x => { layers[x.key] = L.layerGroup().addTo(usbMap); counts[x.key] = 0; });
+  const withLoc = USB.filter(e => e.meta && e.meta.est_lat);
+  withLoc.forEach(e => {
+    const R = reasonOf(e.meta.reason); counts[R.key]++;
+    const m = L.circleMarker([+e.meta.est_lat, +e.meta.est_lon], { radius: R.key === 'object' ? 4 : 7, color: '#fff', weight: 1.5, fillColor: R.color, fillOpacity: .9 })
+      .bindPopup(`<b>${R.label}${force(e.meta.reason)}</b><br>${fmtD(new Date(e.meta.timestamp))}<br>${esc([e.meta.street, e.meta.city].filter(Boolean).join(', '))}<br><br><button class="pri" data-uplay="${esc(e.path)}">▶ Watch</button> <button data-uimp="${esc(e.path)}">⤓ Import</button>`);
+    m.addTo(layers[R.key]); markers.set(e.path, m);
+  });
+  if (withLoc.length) usbMap.fitBounds(L.latLngBounds(withLoc.map(e => [+e.meta.est_lat, +e.meta.est_lon])), { padding: [30, 30] });
+  const hide = new Set(['object']);   // hide "person nearby" from the list by default (still on the map)
+  side.innerHTML = `<div class="filters"><div class="muted" style="margin-bottom:6px">${USB.length} events on ${r.roots.join(', ')} · ticked types show in the list</div>${REASONS.filter(x => counts[x.key]).map(x => `<label><input type="checkbox" data-f="${x.key}" ${hide.has(x.key) ? '' : 'checked'}><span class="dot" style="background:${x.color}"></span>${x.label}<span class="cnt">${counts[x.key]}</span></label>`).join('')}</div><div id="ulist"></div>`;
+  const draw = () => {
+    const on = new Set([...side.querySelectorAll('[data-f]')].filter(c => c.checked).map(c => c.dataset.f));
+    REASONS.forEach(x => on.has(x.key) || x.key === 'object' ? usbMap.addLayer(layers[x.key]) : usbMap.removeLayer(layers[x.key]));
+    const list = USB.filter(e => e.kind === 'RecentClips' || on.has(reasonOf(e.meta.reason).key))
+      .sort((a, b) => (b.meta.timestamp || 'z').localeCompare(a.meta.timestamp || 'z'));
+    $('#ulist').innerHTML = list.map(e => {
+      const R = e.kind === 'RecentClips' ? { label: 'RecentClips (rolling buffer)', color: '#555' } : reasonOf(e.meta.reason);
+      const when = e.meta.timestamp ? fmtD(new Date(e.meta.timestamp)) : (e.first ? fmtD(segDate(e.first)) : '');
+      return `<div class="uitem" data-upath="${esc(e.path)}"><span class="dot" style="background:${R.color};margin-top:3px"></span><div><div class="t">${R.label}${force(e.meta.reason)}</div><div class="w">${when} · ${esc([e.meta.street, e.meta.city].filter(Boolean).join(', ') || e.kind)} · ${MB(e.size)}</div></div>
+        <div class="acts"><button data-uplay="${esc(e.path)}" title="Watch">▶</button><button data-uimp="${esc(e.path)}" title="Copy to library">⤓</button><button class="del" data-udel="${esc(e.path)}" title="Delete from USB">🗑</button></div></div>`;
+    }).join('');
+    $('#ulist').querySelectorAll('.uitem').forEach(d => d.onclick = ev => { if (ev.target.closest('button')) return; const m = markers.get(d.dataset.upath); if (m) { usbMap.setView(m.getLatLng(), 16); m.openPopup(); } });
+  };
+  side.querySelectorAll('[data-f]').forEach(c => c.onchange = draw);
+  draw();
+}
+const usbByPath = p => USB.find(e => e.path === p);
+function usbName(e) {
+  const d = e.meta.timestamp ? new Date(e.meta.timestamp) : segDate(e.first);
+  const ds = d.toLocaleDateString('en-CA') + ' ' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+  const R = e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label;
+  const where = e.meta.street || e.meta.city || '';
+  return `${ds} ${R}${where ? ' - ' + where : ''}`;
+}
+document.addEventListener('click', async ev => {
+  const pl = ev.target.closest('[data-uplay]'), im = ev.target.closest('[data-uimp]'), dl = ev.target.closest('[data-udel]');
+  if (pl) { const e = usbByPath(pl.dataset.uplay); openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')), segs: e.segments, eventTs: e.meta.timestamp, onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true); }
+  if (im) {
+    const e = usbByPath(im.dataset.uimp);
+    const name = prompt('Name for this event in your library:', usbName(e)); if (!name) return;
+    try { await api('/api/import', { src: e.path, name }); toast('Importing… see the Import tab for progress.'); pollJobs(); } catch (x) { alert(x.message); }
+  }
+  if (dl) { const e = usbByPath(dl.dataset.udel); if (await del([e.path], `this event (${MB(e.size)})`)) { usbLoaded = false; loadUsb(); } }
+});
+
+// ---------------------------------------------------------------- import
+$('#impSrc').oninput = () => { if (!$('#impName').dataset.touched) $('#impName').value = $('#impSrc').value.replace(/[\\/]+$/, '').split(/[\\/]/).pop(); };
+$('#impName').oninput = () => $('#impName').dataset.touched = 1;
+$('#impGo').onclick = async () => {
+  const src = $('#impSrc').value.trim(); if (!src) return;
+  try { await api('/api/import', { src, name: $('#impName').value.trim() }); $('#impSrc').value = ''; $('#impName').value = ''; delete $('#impName').dataset.touched; pollJobs(); }
+  catch (e) { alert('Import failed: ' + e.message); }
+};
+let pollH = null, seenDone = new Set();
+async function pollJobs() {
+  clearTimeout(pollH);
+  const jobs = await api('/api/jobs');
+  $('#jobs').innerHTML = jobs.length ? jobs.slice().reverse().map(j => {
+    const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
+    const st = j.state === 'done' ? `✅ Done · ${j.files} files · ${MB(j.total)}` : j.state === 'error' ? `❌ ${esc(j.error)}` : j.state === 'counting' ? 'Counting files…' : `Copying ${pct}% · ${MB(j.done)} of ${MB(j.total)}`;
+    return `<div class="job"><b>${esc(j.name)}</b><div class="muted">${esc(j.src)}</div><div>${st}</div>${j.state === 'copying' ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>`;
+  }).join('') : 'No imports yet.';
+  let fresh = false;
+  jobs.forEach(j => { if (j.state === 'done' && !seenDone.has(j.id)) { seenDone.add(j.id); fresh = true; } });
+  if (fresh) loadLib(selLib && selLib.path);
+  if (jobs.some(j => j.state === 'copying' || j.state === 'counting')) pollH = setTimeout(pollJobs, 1500);
+}
+
+// ---------------------------------------------------------------- player
+const CAMS = [['front', 'Front'], ['back', 'Rear'], ['left_repeater', 'Left side'], ['right_repeater', 'Right side']];
+const P = $('#player'), grid = $('#grid'), seek = $('#seek'), clock = $('#clock'), bplay = $('#bplay'), segsel = $('#segsel'), evmark = $('#evmark'), speed = $('#speed');
+const vids = {};
+CAMS.forEach(([cam, label]) => {
+  const cell = document.createElement('div'); cell.className = 'cell';
+  cell.innerHTML = `<video muted playsinline preload="auto"></video><span class="lbl">${label}</span><div class="miss"></div>`;
+  cell.onclick = () => { const solo = grid.classList.contains('solo') && cell.classList.contains('big'); grid.querySelectorAll('.cell').forEach(c => c.classList.remove('big')); if (solo) grid.classList.remove('solo'); else { cell.classList.add('big'); grid.classList.add('solo'); } };
+  const v = cell.querySelector('video');
+  v.onerror = () => { if (!v.getAttribute('src')) return; const m = cell.querySelector('.miss'); m.style.display = 'flex'; m.textContent = "Can't open this video"; };
+  vids[cam] = v; grid.appendChild(cell);
+});
+const master = () => Object.values(vids).find(v => v.getAttribute('src'));
+let cur = null, segIdx = 0, playing = false;
+
+function openPlayer(item, idx, at, autoplay) {
+  cur = item;
+  if (!cur.segs.length) return alert('No Tesla clips in this event.');
+  $('#ptitle').innerHTML = `<b>${esc(item.title)}</b>`;
+  segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">Clip ${i + 1}/${cur.segs.length} · ${fmtT(segDate(s.start))}${s.sub ? ' · ' + esc(s.sub) : ''}</option>`).join('');
+  $('#bev').style.display = cur.eventTs ? '' : 'none';
+  P.style.display = 'flex';
+  if (usbMap) usbMap.closePopup();
+  playing = autoplay;
+  if (idx == null) goEvent(); else loadSeg(idx, at || 0);
+}
+function evSegment() { const t = new Date(cur.eventTs); let i = 0; cur.segs.forEach((s, k) => { if (segDate(s.start) <= t) i = k; }); return i; }
+function goEvent() {
+  if (!cur.eventTs) return loadSeg(0, 0);
+  const i = evSegment(); loadSeg(i, Math.max(0, (new Date(cur.eventTs) - segDate(cur.segs[i].start)) / 1000 - 10));
+}
+function loadSeg(i, at = 0) {
+  segIdx = i; segsel.value = i;
+  const s = cur.segs[i];
+  CAMS.forEach(([cam]) => {
+    const v = vids[cam], miss = v.parentElement.querySelector('.miss'); miss.style.display = 'none';
+    if (s.cams[cam]) { v.src = media(s.cams[cam]); v.style.visibility = ''; }
+    else { v.removeAttribute('src'); v.load(); v.style.visibility = 'hidden'; miss.style.display = 'flex'; miss.textContent = 'No recording from this camera'; }
+    v.playbackRate = +speed.value;
+  });
+  const m = master(); if (!m) return;
+  m.onloadedmetadata = () => {
+    seek.max = m.duration || 60;
+    const t = Math.min(at, (m.duration || 60) - 0.5);
+    Object.values(vids).forEach(v => { if (v.getAttribute('src')) v.currentTime = t; });
+    placeMark(); if (playing) playAll(); tick();
+  };
+  m.onended = () => { if (segIdx < cur.segs.length - 1) { playing = true; loadSeg(segIdx + 1, 0); } else setPlaying(false); };
+  m.ontimeupdate = tick;
+}
+function placeMark() {
+  const m = master();
+  if (!cur.eventTs || evSegment() !== segIdx || !m.duration) return evmark.style.display = 'none';
+  const off = (new Date(cur.eventTs) - segDate(cur.segs[segIdx].start)) / 1000;
+  evmark.style.display = 'block'; evmark.style.left = `calc(${Math.min(off / m.duration, 1) * 100}% - 1px)`;
+}
+function tick() {
+  const m = master(); if (!m) return;
+  if (document.activeElement !== seek) seek.value = m.currentTime;
+  clock.textContent = `${fmtT(new Date(segDate(cur.segs[segIdx].start).getTime() + m.currentTime * 1000))} · ${m.currentTime.toFixed(1)}s / ${(m.duration || 0).toFixed(0)}s`;
+  Object.values(vids).forEach(v => { if (v !== m && v.getAttribute('src') && v.readyState > 1 && Math.abs(v.currentTime - m.currentTime) > 0.3) v.currentTime = m.currentTime; });
+}
+function playAll() { Object.values(vids).forEach(v => { if (v.getAttribute('src')) v.play().catch(() => {}); }); setPlaying(true); }
+function pauseAll() { Object.values(vids).forEach(v => v.pause()); setPlaying(false); }
+function setPlaying(p) { playing = p; bplay.textContent = p ? '❚❚ Pause' : '▶ Play'; }
+function seekTo(t) { const m = master(); if (!m) return; t = Math.max(0, Math.min(t, (m.duration || 60) - 0.1)); Object.values(vids).forEach(v => { if (v.getAttribute('src')) v.currentTime = t; }); tick(); }
+function closePlayer() { pauseAll(); Object.values(vids).forEach(v => { v.removeAttribute('src'); v.load(); }); P.style.display = 'none'; grid.classList.remove('solo'); }
+bplay.onclick = () => playing ? pauseAll() : playAll();
+seek.oninput = () => seekTo(+seek.value);
+$('#bback').onclick = () => seekTo(master().currentTime - 5);
+$('#bfwd').onclick = () => seekTo(master().currentTime + 5);
+$('#bprev').onclick = () => { if (segIdx > 0) loadSeg(segIdx - 1); };
+$('#bnext').onclick = () => { if (segIdx < cur.segs.length - 1) loadSeg(segIdx + 1); };
+$('#bev').onclick = goEvent;
+segsel.onchange = () => loadSeg(+segsel.value);
+speed.onchange = () => Object.values(vids).forEach(v => v.playbackRate = +speed.value);
+$('#pclose').onclick = closePlayer;
+$('#bdelseg').onclick = async () => {
+  const s = cur.segs[segIdx];
+  pauseAll(); Object.values(vids).forEach(v => { v.removeAttribute('src'); v.load(); });   // release the files first
+  if (await del(Object.values(s.cams), `the ${fmtT(segDate(s.start))} clip (all cameras)`)) {
+    cur.segs.splice(segIdx, 1); if (cur.onDeleted) cur.onDeleted();
+    if (!cur.segs.length) return closePlayer();
+    segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">Clip ${i + 1}/${cur.segs.length} · ${fmtT(segDate(s.start))}${s.sub ? ' · ' + esc(s.sub) : ''}</option>`).join('');
+    loadSeg(Math.min(segIdx, cur.segs.length - 1));
+  } else loadSeg(segIdx, 0);
+};
+document.addEventListener('keydown', ev => {
+  if (P.style.display !== 'flex' || (ev.target.tagName === 'INPUT' && ev.target.type !== 'range')) return;
+  if (ev.key === 'Escape') closePlayer();
+  else if (ev.key === ' ') { ev.preventDefault(); playing ? pauseAll() : playAll(); }
+  else if (ev.key === 'ArrowLeft') seekTo(master().currentTime - 5);
+  else if (ev.key === 'ArrowRight') seekTo(master().currentTime + 5);
+  else if (ev.key === 'ArrowUp') $('#bprev').click();
+  else if (ev.key === 'ArrowDown') $('#bnext').click();
+});
+
+loadLib();
+</script>
+</body>
+</html>

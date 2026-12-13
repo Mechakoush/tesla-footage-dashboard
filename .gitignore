@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+# never commit footage or photos
+*.mp4
+*.mov
+*.m4v
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.psd
+event.json
