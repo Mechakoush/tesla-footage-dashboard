@@ -95,7 +95,9 @@ def eject_drive(drive):
     if not re.fullmatch(r'[A-Z]:', drive or '') or f'{drive}\\TeslaCam' not in usb_roots():
         raise ValueError('Not a connected Tesla drive')
     ps = f"(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{drive}').InvokeVerb('Eject')"
-    subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', ps], timeout=30, creationflags=0x08000000)
+    si = subprocess.STARTUPINFO(); si.dwFlags |= subprocess.STARTF_USESHOWWINDOW; si.wShowWindow = 0
+    subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
+                   timeout=30, creationflags=0x08000000, startupinfo=si)
     for _ in range(20):
         if not os.path.isdir(f'{drive}\\TeslaCam'): return True
         time.sleep(0.5)
@@ -119,16 +121,25 @@ def is_usb(p): return any(norm(p).startswith(norm(r) + os.sep) for r in usb_root
 
 def recycle(paths):
     """Send files/folders to the Windows Recycle Bin (not available on USB sticks: those are deleted)."""
-    ps = ["Add-Type -AssemblyName Microsoft.VisualBasic"]
-    for p in paths:
-        q = p.replace("'", "''")
-        if os.path.isdir(p):
-            ps.append(f"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('{q}','OnlyErrorDialogs','SendToRecycleBin')")
-        elif os.path.isfile(p):
-            ps.append(f"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{q}','OnlyErrorDialogs','SendToRecycleBin')")
-    r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', '; '.join(ps)],
-                       capture_output=True, text=True, timeout=600)
-    if r.returncode != 0: raise RuntimeError(r.stderr.strip() or 'delete failed')
+    usb = [p for p in paths if is_usb(p)]
+    pc = [p for p in paths if not is_usb(p) and os.path.exists(p)]
+    for p in usb:                                   # no Recycle Bin on USB drives: delete directly (no windows)
+        if os.path.isdir(p): shutil.rmtree(p)
+        elif os.path.isfile(p): os.remove(p)
+    if not pc: return
+    # Windows shell call (SHFileOperation) - same as Explorer's Delete, silent, no console window
+    import ctypes
+    from ctypes import wintypes
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [('hwnd', wintypes.HWND), ('wFunc', wintypes.UINT), ('pFrom', wintypes.LPCWSTR), ('pTo', wintypes.LPCWSTR),
+                    ('fFlags', ctypes.c_ushort), ('fAnyOperationsAborted', wintypes.BOOL), ('hNameMappings', ctypes.c_void_p),
+                    ('lpszProgressTitle', wintypes.LPCWSTR)]
+    FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = 3, 0x4, 0x10, 0x40, 0x400
+    op = SHFILEOPSTRUCTW(None, FO_DELETE, '\0'.join(os.path.abspath(p) for p in pc) + '\0\0', None,
+                         FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI, False, None, None)
+    rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if rc != 0 or op.fAnyOperationsAborted:
+        raise RuntimeError(f'Windows could not move it to the Recycle Bin (code {rc}). Close any window or video using it and try again.')
 
 def read_event_json(path):
     try:

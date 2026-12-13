@@ -197,6 +197,68 @@
   .dlgbox { border: 1px solid var(--line); }
   #toast { background: #2a303a; border: 1px solid #3a4150; }
   #player.float { border: 1px solid #3a4352; box-shadow: 0 12px 44px rgba(0,0,0,.7); }
+
+  /* ================= polish ================= */
+  body { font-size: 14px; -webkit-font-smoothing: antialiased; }
+  header { height: 56px; gap: 22px; padding: 0 20px; }
+  header h1 { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 650; letter-spacing: .01em; }
+  header h1 .logo { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(140deg, #e5483f, #b8231d);
+                    display: grid; place-items: center; box-shadow: 0 2px 8px rgba(214,40,40,.35); font-size: 14px; }
+  .tabs { background: var(--bg); padding: 4px; border-radius: 10px; border: 1px solid var(--line); }
+  .tab { padding: 6px 14px; border-radius: 7px; font-size: 13px; font-weight: 550; transition: background .15s, color .15s; }
+  .tab.on { background: var(--raised); color: #fff; box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 1px 3px rgba(0,0,0,.4); }
+  .tab .badge { background: #2e9e48; }
+  button { border-radius: 8px; transition: background .15s, border-color .15s, color .15s, opacity .15s; }
+  button:focus-visible, .tab:focus-visible { outline: 2px solid #5b8def; outline-offset: 2px; }
+  #driveBar { padding: 9px 20px; font-size: 13px; }
+  #driveBar button { padding: 5px 12px; }
+
+  /* side lists */
+  #libList, #usbSide { width: 400px; }
+  .card { padding: 13px 18px; border-left: 3px solid transparent; transition: background .12s; }
+  .card.sel { border-left-color: var(--b); }
+  .card .n { font-size: 14px; font-weight: 600; }
+  .card .chips { gap: 6px; margin-top: 8px; }
+  .chip { border: 1px solid var(--line); padding: 2px 9px; font-size: 11px; }
+  .usbhead { padding: 12px 16px; font-size: 13px; background: var(--panel); }
+  .usbhead .bar { height: 5px; margin-top: 8px; }
+  .usbhead button { padding: 3px 10px; font-size: 12px; margin-top: -3px; }
+  .filters { padding: 10px 16px 12px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; }
+  .filters > .muted { grid-column: 1 / -1; font-size: 12px; }
+  .filters label { font-size: 12.5px; padding: 3px 0; border-radius: 6px; }
+  .filters input { accent-color: #5b8def; margin: 0; }
+  .dayhead { padding: 8px 16px; background: #181d25; }
+  .dayhead b { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #c9d3e3; }
+  .dayhead .w { font-size: 11.5px; margin-top: 1px; }
+  .uitem { padding: 9px 16px; gap: 10px; align-items: center; border-left: 3px solid transparent; transition: background .12s; }
+  .uitem .t { font-size: 13px; }
+  .uitem .w { margin-top: 2px; line-height: 1.35; }
+  .uitem.playing { border-left-color: var(--b); box-shadow: none; }
+  .uitem .acts { gap: 5px; }
+  .uitem .acts button { height: 28px; min-width: 28px; padding: 0 8px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+  .uitem .acts [data-uimp] { min-width: 82px !important; }
+  .dot { width: 10px; height: 10px; border-width: 2px; box-shadow: none; }
+  #usbSide.refreshing #ulist { opacity: .55; transition: opacity .2s; }
+
+  /* library detail */
+  #libDetail { padding: 26px 32px; }
+  #libDetail h2 { font-size: 22px; font-weight: 650; letter-spacing: -.01em; }
+  h3 { font-size: 11.5px; letter-spacing: .08em; margin: 26px 0 10px; }
+  table.segs { border: 1px solid var(--line); border-radius: 10px; border-collapse: separate; border-spacing: 0; }
+  table.segs th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+  table.segs th, table.segs td { padding: 8px 12px; }
+  table.segs tr:last-child td { border-bottom: 0; }
+  table.segs button { height: 28px; min-width: 30px; padding: 0 8px; }
+  .photos { gap: 10px; }
+  .ph { border-radius: 8px; border: 1px solid var(--line); }
+  .box { border-radius: 12px; padding: 20px 22px; }
+  .box input[type=text] { border-radius: 8px; padding: 9px 12px; }
+
+  /* map + toasts */
+  .leaflet-popup-content-wrapper { border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  .leaflet-popup-content button { padding: 5px 10px; margin-top: 2px; }
+  .leaflet-bar { border: 1px solid var(--line) !important; border-radius: 8px !important; overflow: hidden; }
+  #toast { border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 13px; }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-thumb { background: #2f3540; border-radius: 5px; border: 2px solid var(--panel); }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -212,7 +274,7 @@
 </head>
 <body>
 <header>
-  <h1>🚗 Tesla Footage</h1>
+  <h1><span class="logo">🚗</span>Tesla Footage</h1>
   <div class="tabs">
     <div class="tab on" data-v="vLib">Library (D:)</div>
     <div class="tab" data-v="vUsb">Tesla USB<span class="badge" id="usbBadge" style="display:none"></span></div>
@@ -346,8 +408,10 @@ async function del(paths, what) {
 // ---------------------------------------------------------------- library
 let LIB = [], selLib = null;
 async function loadLib(keep) {
-  $('#libList').innerHTML = '<div class="empty">Scanning…</div>';
+  const listTop = $('#libList').scrollTop, detTop = $('#libDetail').scrollTop;
+  if (!LIB.length) $('#libList').innerHTML = '<div class="empty">Scanning…</div>';
   LIB = (await api('/api/library')).events;
+  requestAnimationFrame(() => { $('#libList').scrollTop = listTop; if (keep) $('#libDetail').scrollTop = detTop; });
   LIB.sort((a, b) => (b.first || '').localeCompare(a.first || ''));
   const L = $('#libList'); L.innerHTML = '';
   if (!LIB.length) L.innerHTML = '<div class="empty">Library is empty. Use Import.</div>';
@@ -405,13 +469,17 @@ function libToPlayer(ev) {
 }
 
 // ---------------------------------------------------------------- USB
-let usbLoaded = false, usbMap = null, USB = [];
+let usbLoaded = false, usbMap = null, USB = [], usbFitFor = null, usbGroups = [];
 async function loadUsb() {
   if (usbLoaded) return; usbLoaded = true;
   const side = $('#usbSide');
-  side.innerHTML = '<div class="empty">Scanning the Tesla USB…</div>';
+  const keepScroll = side.scrollTop, hadList = !!$('#ulist');           // refresh in place: keep your spot
+  if (!hadList) side.innerHTML = '<div class="empty">Scanning the Tesla USB…</div>';
+  else side.classList.add('refreshing');
   let r; try { r = await api('/api/usb'); } catch (e) { side.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  finally { side.classList.remove('refreshing'); }
   USB = r.events; buildDays();
+  loadUsb.restore = hadList ? keepScroll : 0;
   if (!r.roots.length) {
     if (usbMap) usbMap.eachLayer(l => { if (l instanceof L.CircleMarker) usbMap.removeLayer(l); });
     side.innerHTML = '<div class="empty">No Tesla drive connected.<br>Plug it in and it will show up here by itself.</div>'; return;
@@ -421,18 +489,19 @@ async function loadUsb() {
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles &copy; Esri' }).addTo(usbMap);
     usbMap.on('popupopen', updateImpButtons);
   }
-  usbMap.eachLayer(l => { if (l instanceof L.CircleMarker) usbMap.removeLayer(l); });
+  usbGroups.forEach(g => usbMap.removeLayer(g)); usbGroups = [];
   const counts = {}, layers = {}, markers = new Map();
-  REASONS.forEach(x => { layers[x.key] = L.layerGroup().addTo(usbMap); counts[x.key] = 0; });
+  REASONS.forEach(x => { layers[x.key] = L.layerGroup().addTo(usbMap); usbGroups.push(layers[x.key]); counts[x.key] = 0; });
   const withLoc = USB.filter(e => e.meta && e.meta.est_lat);
   withLoc.forEach(e => {
     const R = reasonOf(e.meta.reason); counts[R.key]++;
-    const m = L.circleMarker([+e.meta.est_lat, +e.meta.est_lon], { radius: R.key === 'object' ? 4 : 7, color: '#fff', weight: 1.5, fillColor: R.color, fillOpacity: .9 })
+    const m = L.circleMarker([+e.meta.est_lat, +e.meta.est_lon], { radius: R.key === 'object' ? 4 : 7, color: '#0f1115', weight: 1.5, fillColor: R.color, fillOpacity: .9 })
       .bindPopup(`<b>${R.label}${force(e.meta.reason)}</b><br>${fmtD(new Date(e.meta.timestamp))}<br>${esc([e.meta.street, e.meta.city].filter(Boolean).join(', '))}<br><br><button class="pri" data-uplay="${esc(e.path)}">▶ Watch</button> <button data-uimp="${esc(e.path)}">⤓ Import</button>`);
     m.addTo(layers[R.key]); markers.set(e.path, m);
   });
-  if (withLoc.length) usbMap.fitBounds(L.latLngBounds(withLoc.map(e => [+e.meta.est_lat, +e.meta.est_lon])), { padding: [30, 30] });
-  const hide = new Set(['object']);   // hide "person nearby" from the list by default (still on the map)
+  const fitKey = r.roots.join('|');                                   // zoom to fit only for a newly connected drive
+  if (withLoc.length && usbFitFor !== fitKey) { usbMap.fitBounds(L.latLngBounds(withLoc.map(e => [+e.meta.est_lat, +e.meta.est_lon])), { padding: [30, 30] }); usbFitFor = fitKey; }
+  const hide = usbHidden;             // remembered filter choices ("person nearby" hidden from the list by default)
   side.innerHTML = DRIVES.map(d => `<div class="usbhead">💾 <b>${esc(d.label || 'Tesla drive')} (${d.drive})</b> · ${MB(d.total - d.free)} used of ${MB(d.total)}
       <button class="mini" data-eject="${d.drive}" style="float:right">⏏ Eject</button>
       <div class="bar"><i style="width:${Math.round((d.total - d.free) / d.total * 100)}%"></i></div></div>`).join('') +
@@ -458,9 +527,14 @@ async function loadUsb() {
     updateImpButtons(); if (cur && cur.usbPath && P.style.display === 'flex') markPlaying(cur.usbPath);
     $('#ulist').querySelectorAll('.uitem').forEach(d => d.onclick = ev => { if (ev.target.closest('button')) return; const m = markers.get(d.dataset.upath); if (m) { usbMap.setView(m.getLatLng(), 16); m.openPopup(); } });
   };
-  side.querySelectorAll('[data-f]').forEach(c => c.onchange = draw);
+  side.querySelectorAll('[data-f]').forEach(c => c.onchange = () => {
+    if (c.checked) usbHidden.delete(c.dataset.f); else usbHidden.add(c.dataset.f);
+    localStorage.setItem('usbHidden', JSON.stringify([...usbHidden])); draw();
+  });
   draw();
+  side.scrollTop = loadUsb.restore || 0;
 }
+const usbHidden = new Set((() => { try { return JSON.parse(localStorage.getItem('usbHidden')); } catch {} })() || ['object']);
 const usbByPath = p => USB.find(e => e.path === p);
 
 // ---- days on the drive: every event folder of that date + that date's RecentClips minutes
@@ -566,7 +640,9 @@ document.addEventListener('click', async ev => {
   if (im) {
     const e = usbByPath(im.dataset.uimp); if (!e) return;
     const st = impState(e.path);
-    if (st.state === 'copying') return;
+    if (st.state === 'copying' || IMPORT_STARTING.has(e.path)) return;   // ignore double-clicks
+    IMPORT_STARTING.add(e.path); setTimeout(() => IMPORT_STARTING.delete(e.path), 4000);
+    document.querySelectorAll('[data-uimp]').forEach(b => { if (b.dataset.uimp === e.path) { b.disabled = true; b.textContent = 'Starting…'; } });
     if (st.state === 'done' && !confirm(`This event is already on your PC as "${st.name}".\n\nImport another copy?`)) return;
     try {
       const job = await api('/api/import', { src: e.path, name: usbName(e) });
@@ -588,6 +664,7 @@ $('#impGo').onclick = async () => {
 // ---- import state per drive event: idle / copying N% / done (on the PC)
 const IMPORTED = (() => { try { return JSON.parse(localStorage.getItem('importedSrc')) || {}; } catch { return {}; } })();
 let JOBS_NOW = [];
+const IMPORT_STARTING = new Set();
 function impState(src) {
   const j = JOBS_NOW.filter(x => x.kind !== 'export' && x.src === src).pop();
   if (j && ['counting', 'copying'].includes(j.state)) return { state: 'copying', pct: j.total ? Math.round(j.done / j.total * 100) : 0 };
