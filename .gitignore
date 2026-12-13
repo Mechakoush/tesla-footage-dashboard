@@ -13,3 +13,7 @@ event.json
 
 # ffmpeg binaries (installed locally, ~200 MB)
 bin/
+
+# build output
+.build/
+*.log

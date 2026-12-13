@@ -8,9 +8,20 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 PORT = 8765
-HERE = os.path.dirname(os.path.abspath(__file__))
-LIBRARY = os.path.dirname(HERE)                       # D:\Videos\Tesla Footage
+FROZEN = getattr(sys, 'frozen', False)                # True when running as "Tesla Footage.exe"
+if FROZEN:
+    LIBRARY = os.path.dirname(sys.executable)         # the exe sits in the library folder
+    RES = getattr(sys, '_MEIPASS', LIBRARY)           # bundled index.html lives here
+    HERE = os.path.join(LIBRARY, '_dashboard')        # ffmpeg (bin) and logs
+    if sys.stdout is None:                            # windowed exe has no console: log to a file
+        os.makedirs(HERE, exist_ok=True)
+        sys.stdout = sys.stderr = open(os.path.join(HERE, 'dashboard.log'), 'a', encoding='utf-8', buffering=1)
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    RES = HERE
+    LIBRARY = os.path.dirname(HERE)                   # D:\Videos\Tesla Footage
 TOKEN = secrets.token_hex(16)                         # blocks other websites from calling the API
+LAST_PING = time.time()                               # the open page pings; the exe exits when nobody is using it
 
 CAMS = ('front', 'back', 'left_repeater', 'right_repeater', 'left_pillar', 'right_pillar')
 CLIP_RE = re.compile(r'^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(' + '|'.join(CAMS) + r')\.mp4$', re.I)
@@ -299,13 +310,15 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path); q = parse_qs(u.query)
         try:
             if u.path in ('/', '/index.html'):
-                with open(os.path.join(HERE, 'index.html'), encoding='utf-8') as f:
+                with open(os.path.join(RES, 'index.html'), encoding='utf-8') as f:
                     html = f.read().replace('__TOKEN__', TOKEN).replace('__LIBRARY__', json.dumps(LIBRARY))
                 b = html.encode()
                 self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
             elif u.path == '/api/library': self.send_json({'library': LIBRARY, 'events': scan_library()})
             elif u.path == '/api/usb': self.send_json({'roots': usb_roots(), 'events': scan_usb()})
+            elif u.path == '/api/ping':
+                global LAST_PING; LAST_PING = time.time(); self.send_json({'ok': True})
             elif u.path == '/api/jobs': self.send_json([{k: v for k, v in j.items() if not k.startswith('_')} for j in JOBS.values()])
             elif u.path == '/media': self.serve_file(q.get('p', [''])[0])
             else: self.send_error(404)
@@ -365,10 +378,40 @@ class H(BaseHTTPRequestHandler):
             else: self.send_error(404)
         except Exception as e: self.send_json({'error': str(e)}, 500)
 
+def open_window(url):
+    """Open the dashboard in its own app window (Chrome or Edge, no tabs/address bar); fall back to the browser."""
+    for exe in (r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+                r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+                os.path.expandvars(r'%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe'),
+                r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+                r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'):
+        if os.path.isfile(exe):
+            subprocess.Popen([exe, f'--app={url}', '--window-size=1500,950']); return
+    import webbrowser; webbrowser.open(url)
+
+def already_running():
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/ping', timeout=2) as r: return r.status == 200
+    except Exception: return False
+
+def idle_watchdog(limit=120):
+    """Exe mode: quit when no dashboard page has pinged for `limit` seconds and nothing is copying/exporting."""
+    while True:
+        time.sleep(15)
+        busy = any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in JOBS.values())
+        if not busy and time.time() - LAST_PING > limit:
+            print('No dashboard window open - exiting.'); os._exit(0)
+
 if __name__ == '__main__':
+    url = f'http://127.0.0.1:{PORT}'
+    if already_running():                       # second launch: just show the window
+        if '--no-browser' not in sys.argv: open_window(url)
+        sys.exit(0)
     srv = ThreadingHTTPServer(('127.0.0.1', PORT), H)
-    print(f'Tesla Footage Dashboard running at http://127.0.0.1:{PORT}  (library: {LIBRARY})')
-    print('Leave this window open while you use it. Close it to stop.')
-    if '--no-browser' not in sys.argv:
-        import webbrowser; webbrowser.open(f'http://127.0.0.1:{PORT}')
+    print(f'Tesla Footage Dashboard running at {url}  (library: {LIBRARY})')
+    if not FROZEN: print('Leave this window open while you use it. Close it to stop.')
+    if FROZEN or '--auto-exit' in sys.argv:
+        threading.Thread(target=idle_watchdog, daemon=True).start()
+    if '--no-browser' not in sys.argv: open_window(url)
     srv.serve_forever()

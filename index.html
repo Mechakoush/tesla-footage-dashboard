@@ -600,6 +600,8 @@ document.addEventListener('keydown', ev => {
 });
 
 loadLib();
+// tell the app this window is still open (the .exe quits a couple of minutes after the last window closes)
+fetch('/api/ping'); setInterval(() => fetch('/api/ping').catch(() => {}), 20000);
 </script>
 </body>
 </html>
