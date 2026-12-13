@@ -88,7 +88,21 @@
   #grid.solo { grid-template-columns: 1fr; grid-template-rows: 1fr; }
   #grid.solo .cell:not(.big) { display: none; }
   .cell { position: relative; background: #000; min-height: 0; cursor: zoom-in; }
-  .cell video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cell video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; visibility: hidden; }
+  #tl { position: relative; height: 30px; cursor: pointer; user-select: none; }
+  #tlTrack { position: absolute; left: 0; right: 0; top: 10px; height: 10px; background: #1b1f26; border-radius: 5px; }
+  .tseg { position: absolute; top: 0; height: 10px; background: #3d4757; border-radius: 2px; }
+  .tseg.on { background: #5b8def; }
+  .tev { position: absolute; top: -6px; width: 3px; height: 22px; background: #ff3b30; border-radius: 2px; margin-left: -1px; }
+  #tlHead { position: absolute; top: 3px; width: 3px; height: 24px; background: #fff; margin-left: -1px; pointer-events: none; border-radius: 2px; }
+  #tlHover { position: absolute; top: -18px; transform: translateX(-50%); font-size: 11px; background: #000; padding: 1px 6px; border-radius: 3px; display: none; pointer-events: none; white-space: nowrap; }
+  #tlLbl { display: flex; justify-content: space-between; font-size: 11px; color: #8a93a3; margin-top: -2px; }
+  .dlg { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 2200; }
+  .dlgbox { background: #fff; color: #1d2330; border-radius: 10px; padding: 20px 22px; width: 460px; font-size: 14px; }
+  .dlgbox h3 { margin: 0 0 12px; font-size: 16px; text-transform: none; letter-spacing: 0; color: #1d2330; }
+  .dlgbox label { display: block; margin: 8px 0; }
+  .dlgbox select { font: inherit; padding: 4px 6px; }
+  .dlgbox .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   .cell .lbl { position: absolute; left: 8px; top: 6px; font-size: 12px; background: rgba(0,0,0,.55); padding: 2px 7px; border-radius: 4px; }
   .cell .miss { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: #888; font-size: 13px; }
   #pbar { padding: 10px 16px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -144,7 +158,7 @@
       <div class="muted">Go to the <b>Tesla USB</b> tab and press <b>⤓ Import</b> on any event. It's copied here with a readable name.</div>
     </div>
     <div class="box">
-      <h2>Imports</h2>
+      <h2>Imports &amp; exports</h2>
       <div id="jobs" class="muted">No imports yet.</div>
     </div>
   </section>
@@ -154,7 +168,8 @@
   <div id="ptop"><div id="ptitle"></div><span class="x" id="pclose" title="Close (Esc)">×</span></div>
   <div id="grid"></div>
   <div id="pbar">
-    <div id="tl"><input type="range" id="seek" min="0" max="60" step="0.1" value="0"><div id="evmark"></div></div>
+    <div id="tl"><div id="tlTrack"><div id="tlSegs"></div></div><div id="tlHead"></div><div id="tlHover"></div></div>
+    <div id="tlLbl"><span id="tlStart"></span><span>bars = recorded clips · gaps = not recorded by the car · red = event</span><span id="tlEnd"></span></div>
     <div id="ctrls">
       <button id="bprev" title="Previous clip">⏮</button>
       <button id="bback">−5s</button>
@@ -166,10 +181,21 @@
       <button id="bev" title="Jump to event moment">⚑ Event</button>
       <span id="clock"></span>
       <span class="sp"></span>
+      <button id="bexp" title="Join clips into continuous video files">⤓ Export video</button>
       <button class="del" id="bdelseg" title="Delete this 1-minute clip (all cameras)">🗑 Delete this clip</button>
     </div>
   </div>
 </div>
+<div class="dlg" id="expDlg"><div class="dlgbox">
+  <h3>Export continuous video</h3>
+  <label>From <select id="expFrom"></select></label>
+  <label>To &nbsp;&nbsp;&nbsp;<select id="expTo"></select></label>
+  <label><input type="checkbox" id="expSep" checked> One video per camera (fast, original quality)</label>
+  <label><input type="checkbox" id="expGrid"> One 4-camera grid video (slower, uses the graphics card)</label>
+  <div class="muted">Saved in the event's <b>Exports</b> folder. Seconds the car didn't record are skipped.</div>
+  <div id="expStatus" class="muted" style="margin-top:10px"></div>
+  <div class="btns"><button id="expClose">Close</button><button class="pri" id="expGo">Export</button></div>
+</div></div>
 <div id="lightbox"><img></div>
 <div id="toast"></div>
 
@@ -280,7 +306,8 @@ $('#lightbox').onclick = () => $('#lightbox').style.display = 'none';
 function libToPlayer(ev) {
   const m = ev.events[0];
   return { title: ev.name, segs: ev.segments, eventTs: m ? m.timestamp : null,
-           onDeleted: () => loadLib(ev.path) };
+           eventTimes: ev.events.map(x => new Date(x.timestamp).getTime()),
+           outDir: ev.path + '\\Exports', onDeleted: () => loadLib(ev.path) };
 }
 
 // ---------------------------------------------------------------- USB
@@ -335,7 +362,7 @@ function usbName(e) {
 }
 document.addEventListener('click', async ev => {
   const pl = ev.target.closest('[data-uplay]'), im = ev.target.closest('[data-uimp]'), dl = ev.target.closest('[data-udel]');
-  if (pl) { const e = usbByPath(pl.dataset.uplay); openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')), segs: e.segments, eventTs: e.meta.timestamp, onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true); }
+  if (pl) { const e = usbByPath(pl.dataset.uplay); openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')), segs: e.segments, eventTs: e.meta.timestamp, outDir: LIBRARY + '\\Exports', exportTitle: usbName(e), onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true); }
   if (im) {
     const e = usbByPath(im.dataset.uimp);
     const name = prompt('Name for this event in your library:', usbName(e)); if (!name) return;
@@ -358,108 +385,216 @@ async function pollJobs() {
   const jobs = await api('/api/jobs');
   $('#jobs').innerHTML = jobs.length ? jobs.slice().reverse().map(j => {
     const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
-    const st = j.state === 'done' ? `✅ Done · ${j.files} files · ${MB(j.total)}` : j.state === 'error' ? `❌ ${esc(j.error)}` : j.state === 'counting' ? 'Counting files…' : `Copying ${pct}% · ${MB(j.done)} of ${MB(j.total)}`;
-    return `<div class="job"><b>${esc(j.name)}</b><div class="muted">${esc(j.src)}</div><div>${st}</div>${j.state === 'copying' ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>`;
+    const exp = j.kind === 'export';
+    const st = j.state === 'done' ? (exp ? `✅ Exported ${j.files} video${j.files > 1 ? 's' : ''} to ${esc(j.dest)}` : `✅ Done · ${j.files} files · ${MB(j.total)}`)
+      : j.state === 'error' ? `❌ ${esc(j.error)}` : j.state === 'counting' || j.state === 'preparing' ? 'Preparing…'
+      : exp ? `Exporting ${esc(j.step || '')} ${pct}%` : `Copying ${pct}% · ${MB(j.done)} of ${MB(j.total)}`;
+    const busy = j.state === 'copying' || j.state === 'exporting';
+    return `<div class="job"><b>${exp ? '⤓ Export: ' : '⤒ Import: '}${esc(j.name)}</b><div class="muted">${esc(j.src)}</div><div>${st}</div>${busy ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>`;
   }).join('') : 'No imports yet.';
   let fresh = false;
   jobs.forEach(j => { if (j.state === 'done' && !seenDone.has(j.id)) { seenDone.add(j.id); fresh = true; } });
   if (fresh) loadLib(selLib && selLib.path);
-  if (jobs.some(j => j.state === 'copying' || j.state === 'counting')) pollH = setTimeout(pollJobs, 1500);
+  if (jobs.some(j => ['copying', 'counting', 'exporting', 'preparing'].includes(j.state))) pollH = setTimeout(pollJobs, 1500);
 }
 
 // ---------------------------------------------------------------- player
+// Seamless playback: two "decks" of 4 videos. While one plays, the next 1-minute clip
+// is loaded in the other, then they swap at the end. The timeline covers the whole event.
 const CAMS = [['front', 'Front'], ['back', 'Rear'], ['left_repeater', 'Left side'], ['right_repeater', 'Right side']];
-const P = $('#player'), grid = $('#grid'), seek = $('#seek'), clock = $('#clock'), bplay = $('#bplay'), segsel = $('#segsel'), evmark = $('#evmark'), speed = $('#speed');
-const vids = {};
+const P = $('#player'), grid = $('#grid'), clock = $('#clock'), bplay = $('#bplay'), segsel = $('#segsel'), speed = $('#speed');
+const tl = $('#tl'), tlSegs = $('#tlSegs'), tlHead = $('#tlHead'), tlHover = $('#tlHover');
+const decks = [0, 1].map(() => ({ vids: {}, seg: -1, ready: false, token: 0 }));
+const cells = {};
 CAMS.forEach(([cam, label]) => {
   const cell = document.createElement('div'); cell.className = 'cell';
-  cell.innerHTML = `<video muted playsinline preload="auto"></video><span class="lbl">${label}</span><div class="miss"></div>`;
+  cell.innerHTML = `<span class="lbl">${label}</span><div class="miss"></div>`;
+  decks.forEach(d => {
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.addEventListener('ended', () => { const a = A(); if (a.vids[cam] === v && mOf(a) === v && playing) advance(); });
+    cell.insertBefore(v, cell.firstChild); d.vids[cam] = v;
+  });
   cell.onclick = () => { const solo = grid.classList.contains('solo') && cell.classList.contains('big'); grid.querySelectorAll('.cell').forEach(c => c.classList.remove('big')); if (solo) grid.classList.remove('solo'); else { cell.classList.add('big'); grid.classList.add('solo'); } };
-  const v = cell.querySelector('video');
-  v.onerror = () => { if (!v.getAttribute('src')) return; const m = cell.querySelector('.miss'); m.style.display = 'flex'; m.textContent = "Can't open this video"; };
-  vids[cam] = v; grid.appendChild(cell);
+  cells[cam] = cell; grid.appendChild(cell);
 });
-const master = () => Object.values(vids).find(v => v.getAttribute('src'));
-let cur = null, segIdx = 0, playing = false;
+let cur = null, active = 0, playing = false, durs = [], advancing = false, dragging = false, T0 = 0, T1 = 1;
+const A = () => decks[active], B = () => decks[1 - active];
+const camKeys = CAMS.map(c => c[0]);
+const mOf = d => { const s = cur && cur.segs[d.seg]; if (!s) return null; const k = s.cams.front ? 'front' : camKeys.find(c => s.cams[c]); return k ? d.vids[k] : null; };
+const sMs = i => segDate(cur.segs[i].start).getTime();
+const sDur = i => durs[i] || 60;
+const pct = ms => (ms - T0) / (T1 - T0) * 100;
+const hasSrc = v => !!v.getAttribute('src');
+const optLabel = (s, i) => `Clip ${i + 1}/${cur.segs.length} · ${fmtT(segDate(s.start))}${s.sub ? ' · ' + esc(s.sub) : ''}`;
+
+function layout() {
+  const L = cur.segs.length - 1;
+  T0 = sMs(0); T1 = Math.max(sMs(L) + sDur(L) * 1000, T0 + 1000);
+  tlSegs.innerHTML = cur.segs.map((s, i) => `<div class="tseg${i === A().seg ? ' on' : ''}" style="left:${pct(sMs(i))}%;width:${Math.max(pct(sMs(i) + sDur(i) * 1000) - pct(sMs(i)), 0.2)}%"></div>`).join('') +
+    (cur.eventTimes || []).map(t => `<div class="tev" style="left:${pct(t)}%" title="Event at ${fmtT(new Date(t))}"></div>`).join('');
+  $('#tlStart').textContent = fmtT(new Date(T0)); $('#tlEnd').textContent = fmtT(new Date(T1));
+}
+function showActive() {
+  const s = cur.segs[A().seg];
+  decks.forEach((d, k) => Object.values(d.vids).forEach(v => v.style.visibility = (k === active && hasSrc(v)) ? 'visible' : 'hidden'));
+  camKeys.forEach(c => { const m = cells[c].querySelector('.miss'); const has = s && s.cams[c]; m.style.display = has ? 'none' : 'flex'; m.textContent = has ? '' : 'No recording from this camera'; });
+}
+function loadDeck(d, i, at, onReady) {
+  const tok = ++d.token; d.seg = i; d.ready = false;
+  const s = cur.segs[i];
+  camKeys.forEach(cam => {
+    const v = d.vids[cam]; v.pause();
+    if (s.cams[cam]) v.src = media(s.cams[cam]); else { v.removeAttribute('src'); v.load(); }
+    v.defaultPlaybackRate = v.playbackRate = +speed.value;
+  });
+  const m = mOf(d); if (!m) return;
+  m.addEventListener('loadedmetadata', () => {
+    if (tok !== d.token) return;
+    durs[i] = m.duration;
+    const t = Math.max(0, Math.min(at, m.duration - 0.3));
+    Object.values(d.vids).forEach(v => { if (hasSrc(v)) { v.playbackRate = +speed.value; v.currentTime = t; } });
+    d.ready = true; layout(); if (onReady) onReady();
+  }, { once: true });
+}
+const playDeck = d => Object.values(d.vids).forEach(v => { if (hasSrc(v)) v.play().catch(() => {}); });
+const pauseDeck = d => Object.values(d.vids).forEach(v => v.pause());
+const releaseDeck = d => { d.token++; d.seg = -1; d.ready = false; Object.values(d.vids).forEach(v => { v.pause(); v.removeAttribute('src'); v.load(); }); };
+
+function goto(i, at = 0) {
+  advancing = false;
+  if (B().seg === i && B().ready && at < 0.5) return swapToNext();
+  pauseDeck(A());
+  segsel.value = i;
+  loadDeck(A(), i, at, () => { showActive(); if (playing) playDeck(A()); setTimeout(preloadNext, 200); tick(); });
+}
+function preloadNext() { const n = A().seg + 1; if (n < cur.segs.length && B().seg !== n) loadDeck(B(), n, 0); }
+function swapToNext() {
+  const old = A(); active = 1 - active;
+  Object.values(A().vids).forEach(v => { if (hasSrc(v)) v.currentTime = 0; });
+  if (playing) playDeck(A());
+  showActive(); pauseDeck(old);
+  segsel.value = A().seg; layout(); advancing = false;
+  setTimeout(preloadNext, 300);
+}
+function advance() {
+  if (advancing) return;
+  const n = A().seg + 1;
+  if (n >= cur.segs.length) { pauseDeck(A()); return setPlaying(false); }
+  advancing = true;
+  if (B().seg === n && B().ready) swapToNext(); else goto(n, 0);
+}
+function curWall() { const m = mOf(A()); return m ? sMs(A().seg) + m.currentTime * 1000 : T0; }
+function tick() {
+  const d = A(), m = mOf(d); if (!m || d.seg < 0) return;
+  const wall = sMs(d.seg) + m.currentTime * 1000;
+  if (!dragging) tlHead.style.left = pct(wall) + '%';
+  clock.textContent = `${fmtT(new Date(wall))} · clip ${d.seg + 1}/${cur.segs.length}`;
+  Object.values(d.vids).forEach(v => { if (v !== m && hasSrc(v) && v.readyState > 1 && !v.seeking && Math.abs(v.currentTime - m.currentTime) > 0.3) v.currentTime = m.currentTime; });
+  if (playing && d.ready && m.duration && m.currentTime >= m.duration - 0.06) advance();
+}
+function loop() { if (P.style.display === 'flex') { tick(); requestAnimationFrame(loop); } }
+function seekWall(ms) {
+  let i = 0; cur.segs.forEach((s, k) => { if (sMs(k) <= ms) i = k; });
+  let off = (ms - sMs(i)) / 1000;
+  if (off > sDur(i)) { if (i < cur.segs.length - 1) { i++; off = 0; } else off = sDur(i) - 0.5; }
+  off = Math.max(0, off);
+  if (i === A().seg && A().ready) Object.values(A().vids).forEach(v => { if (hasSrc(v)) v.currentTime = off; });
+  else goto(i, off);
+}
+const msAt = e => { const r = tl.getBoundingClientRect(); return T0 + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (T1 - T0); };
+tl.addEventListener('mousedown', e => { dragging = true; tlHead.style.left = pct(msAt(e)) + '%'; });
+window.addEventListener('mousemove', e => {
+  if (P.style.display !== 'flex') return;
+  const r = tl.getBoundingClientRect();
+  const over = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top - 8 && e.clientY <= r.bottom + 8;
+  if (over || dragging) { const ms = msAt(e); tlHover.style.display = 'block'; tlHover.style.left = pct(ms) + '%'; tlHover.textContent = fmtT(new Date(ms)); }
+  else tlHover.style.display = 'none';
+  if (dragging) tlHead.style.left = pct(msAt(e)) + '%';
+});
+window.addEventListener('mouseup', e => { if (!dragging) return; dragging = false; seekWall(msAt(e)); });
 
 function openPlayer(item, idx, at, autoplay) {
   cur = item;
   if (!cur.segs.length) return alert('No Tesla clips in this event.');
+  if (!cur.eventTimes) cur.eventTimes = cur.eventTs ? [new Date(cur.eventTs).getTime()] : [];
+  durs = cur.segs.map(() => null); decks.forEach(releaseDeck); active = 0;
   $('#ptitle').innerHTML = `<b>${esc(item.title)}</b>`;
-  segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">Clip ${i + 1}/${cur.segs.length} · ${fmtT(segDate(s.start))}${s.sub ? ' · ' + esc(s.sub) : ''}</option>`).join('');
-  $('#bev').style.display = cur.eventTs ? '' : 'none';
+  segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">${optLabel(s, i)}</option>`).join('');
+  $('#bev').style.display = cur.eventTimes.length ? '' : 'none';
   P.style.display = 'flex';
   if (usbMap) usbMap.closePopup();
-  playing = autoplay;
-  if (idx == null) goEvent(); else loadSeg(idx, at || 0);
+  setPlaying(!!autoplay); layout(); requestAnimationFrame(loop);
+  if (idx == null) goEvent(); else goto(idx, at || 0);
 }
-function evSegment() { const t = new Date(cur.eventTs); let i = 0; cur.segs.forEach((s, k) => { if (segDate(s.start) <= t) i = k; }); return i; }
+function evSegment() { const t = new Date(cur.eventTs).getTime(); let i = 0; cur.segs.forEach((s, k) => { if (sMs(k) <= t) i = k; }); return i; }
 function goEvent() {
-  if (!cur.eventTs) return loadSeg(0, 0);
-  const i = evSegment(); loadSeg(i, Math.max(0, (new Date(cur.eventTs) - segDate(cur.segs[i].start)) / 1000 - 10));
+  if (!cur.eventTs) return goto(0, 0);
+  const i = evSegment(); goto(i, Math.max(0, (new Date(cur.eventTs) - sMs(i)) / 1000 - 10));
 }
-function loadSeg(i, at = 0) {
-  segIdx = i; segsel.value = i;
-  const s = cur.segs[i];
-  CAMS.forEach(([cam]) => {
-    const v = vids[cam], miss = v.parentElement.querySelector('.miss'); miss.style.display = 'none';
-    if (s.cams[cam]) { v.src = media(s.cams[cam]); v.style.visibility = ''; }
-    else { v.removeAttribute('src'); v.load(); v.style.visibility = 'hidden'; miss.style.display = 'flex'; miss.textContent = 'No recording from this camera'; }
-    v.playbackRate = +speed.value;
-  });
-  const m = master(); if (!m) return;
-  m.onloadedmetadata = () => {
-    seek.max = m.duration || 60;
-    const t = Math.min(at, (m.duration || 60) - 0.5);
-    Object.values(vids).forEach(v => { if (v.getAttribute('src')) v.currentTime = t; });
-    placeMark(); if (playing) playAll(); tick();
-  };
-  m.onended = () => { if (segIdx < cur.segs.length - 1) { playing = true; loadSeg(segIdx + 1, 0); } else setPlaying(false); };
-  m.ontimeupdate = tick;
-}
-function placeMark() {
-  const m = master();
-  if (!cur.eventTs || evSegment() !== segIdx || !m.duration) return evmark.style.display = 'none';
-  const off = (new Date(cur.eventTs) - segDate(cur.segs[segIdx].start)) / 1000;
-  evmark.style.display = 'block'; evmark.style.left = `calc(${Math.min(off / m.duration, 1) * 100}% - 1px)`;
-}
-function tick() {
-  const m = master(); if (!m) return;
-  if (document.activeElement !== seek) seek.value = m.currentTime;
-  clock.textContent = `${fmtT(new Date(segDate(cur.segs[segIdx].start).getTime() + m.currentTime * 1000))} · ${m.currentTime.toFixed(1)}s / ${(m.duration || 0).toFixed(0)}s`;
-  Object.values(vids).forEach(v => { if (v !== m && v.getAttribute('src') && v.readyState > 1 && Math.abs(v.currentTime - m.currentTime) > 0.3) v.currentTime = m.currentTime; });
-}
-function playAll() { Object.values(vids).forEach(v => { if (v.getAttribute('src')) v.play().catch(() => {}); }); setPlaying(true); }
-function pauseAll() { Object.values(vids).forEach(v => v.pause()); setPlaying(false); }
+function playAll() { setPlaying(true); playDeck(A()); }
+function pauseAll() { decks.forEach(pauseDeck); setPlaying(false); }
 function setPlaying(p) { playing = p; bplay.textContent = p ? '❚❚ Pause' : '▶ Play'; }
-function seekTo(t) { const m = master(); if (!m) return; t = Math.max(0, Math.min(t, (m.duration || 60) - 0.1)); Object.values(vids).forEach(v => { if (v.getAttribute('src')) v.currentTime = t; }); tick(); }
-function closePlayer() { pauseAll(); Object.values(vids).forEach(v => { v.removeAttribute('src'); v.load(); }); P.style.display = 'none'; grid.classList.remove('solo'); }
+function closePlayer() { pauseAll(); decks.forEach(releaseDeck); P.style.display = 'none'; grid.classList.remove('solo'); $('#expDlg').style.display = 'none'; }
 bplay.onclick = () => playing ? pauseAll() : playAll();
-seek.oninput = () => seekTo(+seek.value);
-$('#bback').onclick = () => seekTo(master().currentTime - 5);
-$('#bfwd').onclick = () => seekTo(master().currentTime + 5);
-$('#bprev').onclick = () => { if (segIdx > 0) loadSeg(segIdx - 1); };
-$('#bnext').onclick = () => { if (segIdx < cur.segs.length - 1) loadSeg(segIdx + 1); };
+$('#bback').onclick = () => seekWall(curWall() - 5000);
+$('#bfwd').onclick = () => seekWall(curWall() + 5000);
+$('#bprev').onclick = () => { if (A().seg > 0) goto(A().seg - 1); };
+$('#bnext').onclick = () => { if (A().seg < cur.segs.length - 1) goto(A().seg + 1); };
 $('#bev').onclick = goEvent;
-segsel.onchange = () => loadSeg(+segsel.value);
-speed.onchange = () => Object.values(vids).forEach(v => v.playbackRate = +speed.value);
+segsel.onchange = () => goto(+segsel.value);
+speed.onchange = () => decks.forEach(d => Object.values(d.vids).forEach(v => v.defaultPlaybackRate = v.playbackRate = +speed.value));
 $('#pclose').onclick = closePlayer;
 $('#bdelseg').onclick = async () => {
-  const s = cur.segs[segIdx];
-  pauseAll(); Object.values(vids).forEach(v => { v.removeAttribute('src'); v.load(); });   // release the files first
+  const idx = A().seg, s = cur.segs[idx];
+  const wasPlaying = playing; pauseAll(); decks.forEach(releaseDeck);      // release the files first
   if (await del(Object.values(s.cams), `the ${fmtT(segDate(s.start))} clip (all cameras)`)) {
-    cur.segs.splice(segIdx, 1); if (cur.onDeleted) cur.onDeleted();
+    cur.segs.splice(idx, 1); durs.splice(idx, 1); if (cur.onDeleted) cur.onDeleted();
     if (!cur.segs.length) return closePlayer();
-    segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">Clip ${i + 1}/${cur.segs.length} · ${fmtT(segDate(s.start))}${s.sub ? ' · ' + esc(s.sub) : ''}</option>`).join('');
-    loadSeg(Math.min(segIdx, cur.segs.length - 1));
-  } else loadSeg(segIdx, 0);
+    segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">${optLabel(s, i)}</option>`).join('');
+    layout(); setPlaying(wasPlaying); goto(Math.min(idx, cur.segs.length - 1));
+  } else { setPlaying(wasPlaying); goto(idx); }
 };
+
+// ---- export dialog
+const expDlg = $('#expDlg');
+$('#bexp').onclick = () => {
+  const opts = cur.segs.map((s, i) => `<option value="${i}">${optLabel(s, i)}</option>`).join('');
+  $('#expFrom').innerHTML = opts; $('#expTo').innerHTML = opts;
+  $('#expFrom').value = 0; $('#expTo').value = cur.segs.length - 1;
+  $('#expStatus').textContent = ''; $('#expGo').disabled = false;
+  expDlg.style.display = 'flex';
+};
+$('#expClose').onclick = () => expDlg.style.display = 'none';
+$('#expGo').onclick = async () => {
+  let a = +$('#expFrom').value, b = +$('#expTo').value; if (a > b) [a, b] = [b, a];
+  const sep = $('#expSep').checked, gridOn = $('#expGrid').checked;
+  if (!sep && !gridOn) return $('#expStatus').textContent = 'Tick at least one option.';
+  try {
+    $('#expGo').disabled = true;
+    const job = await api('/api/export', { segs: cur.segs.slice(a, b + 1).map(s => ({ start: s.start, cams: s.cams })),
+      outDir: cur.outDir, title: cur.exportTitle || cur.title, separate: sep, grid: gridOn });
+    watchExport(job.id);
+  } catch (e) { $('#expStatus').textContent = '❌ ' + e.message; $('#expGo').disabled = false; }
+};
+async function watchExport(id) {
+  const j = (await api('/api/jobs')).find(x => x.id === id); if (!j) return;
+  const st = $('#expStatus');
+  if (j.state === 'done') {
+    st.innerHTML = `✅ Saved ${j.files} file${j.files > 1 ? 's' : ''}. <a href="#" id="expOpen">Open folder</a>`;
+    $('#expOpen').onclick = ev => { ev.preventDefault(); api('/api/reveal', { path: j.outputs[0] || j.dest }); };
+    $('#expGo').disabled = false; pollJobs(); return;
+  }
+  if (j.state === 'error') { st.textContent = '❌ ' + j.error; $('#expGo').disabled = false; return; }
+  st.textContent = `${j.state === 'preparing' ? 'Preparing…' : 'Exporting ' + (j.step || '')} ${Math.round(j.done)}%`;
+  setTimeout(() => watchExport(id), 1000);
+}
+
 document.addEventListener('keydown', ev => {
-  if (P.style.display !== 'flex' || (ev.target.tagName === 'INPUT' && ev.target.type !== 'range')) return;
-  if (ev.key === 'Escape') closePlayer();
+  if (P.style.display !== 'flex' || ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT') return;
+  if (ev.key === 'Escape') { if (expDlg.style.display === 'flex') expDlg.style.display = 'none'; else closePlayer(); }
   else if (ev.key === ' ') { ev.preventDefault(); playing ? pauseAll() : playAll(); }
-  else if (ev.key === 'ArrowLeft') seekTo(master().currentTime - 5);
-  else if (ev.key === 'ArrowRight') seekTo(master().currentTime + 5);
+  else if (ev.key === 'ArrowLeft') seekWall(curWall() - 5000);
+  else if (ev.key === 'ArrowRight') seekWall(curWall() + 5000);
   else if (ev.key === 'ArrowUp') $('#bprev').click();
   else if (ev.key === 'ArrowDown') $('#bnext').click();
 });

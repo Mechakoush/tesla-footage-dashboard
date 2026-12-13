@@ -10,3 +10,6 @@ __pycache__/
 *.heic
 *.psd
 event.json
+
+# ffmpeg binaries (installed locally, ~200 MB)
+bin/

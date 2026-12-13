@@ -187,6 +187,105 @@ def start_import(src, name):
     threading.Thread(target=run, daemon=True).start()
     return job
 
+# ---------------------------------------------------------------- exports (ffmpeg)
+def find_tool(name):
+    for root, _, files in os.walk(os.path.join(HERE, 'bin')):
+        if f'{name}.exe' in files: return os.path.join(root, f'{name}.exe')
+    return shutil.which(name)
+
+def probe_duration(path):
+    fp = find_tool('ffprobe')
+    try:
+        r = subprocess.run([fp, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path],
+                           capture_output=True, text=True, timeout=30, creationflags=0x08000000)
+        return float(r.stdout.strip())
+    except Exception: return 60.0
+
+def concat_list(paths):
+    import tempfile
+    fd, lp = tempfile.mkstemp(suffix='.txt', prefix='teslaconcat_')
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        for p in paths: f.write("file '" + p.replace("'", "'\\''") + "'\n")
+    return lp
+
+def run_ffmpeg(args, job, total_sec, base_done, weight):
+    """Run ffmpeg, updating job['done'] (0..100) from its -progress output."""
+    ff = find_tool('ffmpeg')
+    p = subprocess.Popen([ff, '-hide_banner', '-v', 'error', '-y', '-progress', 'pipe:1', '-nostats'] + args,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=0x08000000)
+    job['_proc'] = p
+    for line in p.stdout:
+        if line.startswith('out_time_us=') and total_sec > 0:
+            try: job['done'] = min(99.0, base_done + weight * int(line.split('=')[1]) / 1e6 / total_sec)
+            except ValueError: pass
+    err = p.stderr.read(); p.wait()
+    if p.returncode != 0: raise RuntimeError(err.strip().splitlines()[-1] if err.strip() else f'ffmpeg failed ({p.returncode})')
+
+def start_export(segs, out_dir, title, separate, grid):
+    if not find_tool('ffmpeg'): raise RuntimeError('ffmpeg not found in _dashboard\\bin')
+    for s in segs:
+        for p in s['cams'].values():
+            if not allowed_read(p) or not os.path.isfile(p): raise ValueError(f'Not allowed / missing: {p}')
+    if not norm(out_dir).startswith(norm(LIBRARY) + os.sep): raise ValueError('Exports must go inside the library')
+    os.makedirs(out_dir, exist_ok=True)
+    first, last = segs[0]['start'], segs[-1]['start']
+    stem = safe_name(f'{title} - {first}' + (f' to {last[11:]}' if last != first else ''))
+    jid = uuid.uuid4().hex[:8]
+    job = {'id': jid, 'kind': 'export', 'name': stem, 'src': f'{len(segs)} clips', 'dest': out_dir, 'state': 'preparing',
+           'total': 100, 'done': 0, 'files': 0, 'outputs': [], 'error': None, 'started': time.time()}
+    JOBS[jid] = job
+
+    def run():
+        try:
+            cams_present = [c for c in ('front', 'back', 'left_repeater', 'right_repeater', 'left_pillar', 'right_pillar')
+                            if any(c in s['cams'] for s in segs)]
+            # durations (front if present) for progress
+            dur = {}
+            for s in segs:
+                k = 'front' if 'front' in s['cams'] else next(iter(s['cams']))
+                dur[s['start']] = probe_duration(s['cams'][k])
+            steps = (len(cams_present) if separate else 0) + (3 if grid else 0)   # grid counts as heavier
+            step_w = 100.0 / max(steps, 1); done_w = 0.0
+            job['state'] = 'exporting'
+            if separate:
+                for cam in cams_present:
+                    files = [s['cams'][cam] for s in segs if cam in s['cams']]
+                    tot = sum(dur[s['start']] for s in segs if cam in s['cams'])
+                    lp = concat_list(files)
+                    out = os.path.join(out_dir, f'{stem} - {cam}.mp4')
+                    job['step'] = f'{cam} camera'
+                    try: run_ffmpeg(['-f', 'concat', '-safe', '0', '-i', lp, '-c', 'copy', '-movflags', '+faststart', out], job, tot, done_w, step_w)
+                    finally: os.remove(lp)
+                    done_w += step_w; job['outputs'].append(out); job['files'] += 1
+            if grid:
+                four = ('front', 'back', 'left_repeater', 'right_repeater')
+                gsegs = [s for s in segs if all(c in s['cams'] for c in four)]
+                if not gsegs: raise RuntimeError('No clips have all 4 cameras, so a grid video is not possible')
+                tot = sum(dur[s['start']] for s in gsegs)
+                lists = [concat_list([s['cams'][c] for s in gsegs]) for c in four]
+                out = os.path.join(out_dir, f'{stem} - 4-camera grid.mp4')
+                inputs = []
+                for lp in lists: inputs += ['-f', 'concat', '-safe', '0', '-i', lp]
+                flt = ';'.join(f'[{i}:v]fps=30,scale=960:720,setsar=1[v{i}]' for i in range(4)) + \
+                      ';[v0][v1][v2][v3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0:shortest=1[v]'
+                job['step'] = '4-camera grid'
+                base = inputs + ['-filter_complex', flt, '-map', '[v]', '-movflags', '+faststart']
+                try:
+                    try: run_ffmpeg(base + ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '23', '-b:v', '0', out], job, tot, done_w, step_w * 3)
+                    except RuntimeError:
+                        job['step'] = '4-camera grid (CPU)'
+                        run_ffmpeg(base + ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', out], job, tot, done_w, step_w * 3)
+                finally:
+                    for lp in lists: os.remove(lp)
+                job['outputs'].append(out); job['files'] += 1
+            job['done'] = 100; job['state'] = 'done'
+        except Exception as e:
+            job['state'] = 'error'; job['error'] = str(e)
+        finally:
+            job.pop('_proc', None)
+    threading.Thread(target=run, daemon=True).start()
+    return {k: v for k, v in job.items() if not k.startswith('_')}
+
 # ---------------------------------------------------------------- HTTP
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -207,7 +306,7 @@ class H(BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
             elif u.path == '/api/library': self.send_json({'library': LIBRARY, 'events': scan_library()})
             elif u.path == '/api/usb': self.send_json({'roots': usb_roots(), 'events': scan_usb()})
-            elif u.path == '/api/jobs': self.send_json(list(JOBS.values()))
+            elif u.path == '/api/jobs': self.send_json([{k: v for k, v in j.items() if not k.startswith('_')} for j in JOBS.values()])
             elif u.path == '/media': self.serve_file(q.get('p', [''])[0])
             else: self.send_error(404)
         except (ConnectionError, BrokenPipeError): pass
@@ -255,6 +354,10 @@ class H(BaseHTTPRequestHandler):
                 IMPORT_SOURCES.add(src)
                 job = start_import(src, body.get('name') or os.path.basename(src.rstrip('\\/')))
                 self.send_json(job)
+            elif u == '/api/export':
+                out_dir = body.get('outDir') or os.path.join(LIBRARY, 'Exports')
+                self.send_json(start_export(body['segs'], out_dir, body.get('title') or 'Export',
+                                            bool(body.get('separate', True)), bool(body.get('grid'))))
             elif u == '/api/reveal':
                 p = body.get('path', '')
                 if allowed_read(p): subprocess.Popen(['explorer', '/select,', p] if os.path.isfile(p) else ['explorer', p])
