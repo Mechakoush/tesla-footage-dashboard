@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 # Load everything up front. The exe reads modules from its own file the first time they are used, so a module
 # first used after the exe was rebuilt (replaced on disk) would be read from the new file and fail.
-import ctypes, urllib.request, urllib.error, tempfile, webbrowser
+import ctypes, urllib.request, urllib.error, tempfile, webbrowser, socket, stat
 if os.name == 'nt': import ctypes.wintypes                             # Windows-only (Recycle Bin, eject)
 try:
     from PIL import Image, ImageOps, JpegImagePlugin, PngImagePlugin   # photo thumbnails (optional)
@@ -281,6 +281,7 @@ def scan_usb():
                 p = os.path.join(kp, n)
                 if not os.path.isdir(p): continue
                 ev = scan_event_folder(p, name=n)
+                if not any(ev[k] for k in ('segments', 'events', 'videos', 'photos', 'others')): continue
                 ev['kind'] = kind
                 ev['meta'] = ev['events'][0] if ev['events'] else {}
                 del ev['events']
@@ -309,6 +310,84 @@ def organized_dir(date):
     m = re.match(r'(\d{4})-(\d{2})', date or '')
     if not m: return LIBRARY
     return os.path.join(LIBRARY, m.group(1), f'{m.group(1)}-{m.group(2)} {MONTHS[int(m.group(2)) - 1]}')
+
+def checked_file(path):
+    info = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode): raise ValueError(f'Expected an original file: {path}')
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def usb_inventory(src):
+    def fail(error): raise error
+    files = {}
+    for root, dirs, names in os.walk(src, onerror=fail):
+        dirs[:] = [d for d in dirs if not d.startswith('.') and not os.path.islink(os.path.join(root, d))]
+        for name in names:
+            if name.lower() in SKIP or name.startswith('._'): continue
+            path = os.path.join(root, name)
+            files[os.path.relpath(path, src)] = checked_file(path)
+    return files
+
+
+def verify_usb_import(src, dest, delete=False):
+    """Compare the USB event to saved originals. Only remove individually rechecked files."""
+    src, dest = norm(src), norm(dest)
+    kind = None
+    for root in usb_roots():
+        try: parts = os.path.relpath(src, norm(root)).split(os.sep)
+        except ValueError: continue  # Windows volumes differ
+        parts = [part.lower() for part in parts]
+        if parts == ['recentclips'] or (len(parts) == 2 and parts[0] in ('savedclips', 'sentryclips') and parts[1] != '..'):
+            kind = parts[0]
+            break
+    if not kind or not os.path.isdir(src): raise ValueError('Reconnect the Tesla drive and select an event.')
+    if not dest.startswith(norm(LIBRARY) + os.sep) or not os.path.isdir(dest):
+        raise ValueError('Choose a saved event in your library.')
+    originals = os.path.join(dest, ORIGINALS)
+    saved = os.path.normcase(originals) if os.path.isdir(originals) else dest
+    if norm(saved) != saved or saved == src or saved.startswith(src + os.sep) or src.startswith(saved + os.sep):
+        raise ValueError('Choose an independent library copy.')
+    if any(norm(j['src']) == src and j['state'] in ('copying', 'counting') for j in list(JOBS.values())):
+        raise ValueError('Wait for the import to finish.')
+
+    files = usb_inventory(src)
+    if not files: raise ValueError('There are no original files to verify.')
+    copies = {}
+    for name, info in files.items():
+        source, target = os.path.join(src, name), os.path.join(saved, name)
+        if norm(target) != os.path.normcase(target) or not os.path.isfile(target):
+            raise ValueError(f'Missing saved original: {name}')
+        copies[name] = checked_file(target)
+        if info[2] != copies[name][2] or os.path.samefile(source, target):
+            raise ValueError(f'The saved copy does not match: {name}')
+        with open(source, 'rb') as original, open(target, 'rb') as copy:
+            while True:
+                chunk = original.read(1024 * 1024)
+                if chunk != copy.read(1024 * 1024): raise ValueError(f'The saved copy does not match: {name}')
+                if not chunk: break
+
+    if files != usb_inventory(src) or any(checked_file(os.path.join(saved, n)) != sig for n, sig in copies.items()):
+        raise ValueError('Files changed during verification. Check the event again.')
+    if delete:
+        if not is_usb(src): raise ValueError('The Tesla drive was disconnected.')
+        for name, info in files.items():
+            source = os.path.join(src, name)
+            if checked_file(source) != info or checked_file(os.path.join(saved, name)) != copies[name]:
+                raise ValueError('Files changed. Deletion stopped. Refresh the event and verify again.')
+            os.remove(source)
+        # Leave new files and skipped metadata untouched. RecentClips is a persistent drive folder.
+        parents = {src}
+        for name in files:
+            folder = os.path.dirname(os.path.join(src, name))
+            while folder != src:
+                parents.add(folder)
+                folder = os.path.dirname(folder)
+        for folder in sorted(parents, key=len, reverse=True):
+            if folder == src and kind == 'recentclips': continue
+            try: os.rmdir(folder)
+            except OSError: pass
+    return {'files': len(files), 'bytes': sum(sig[2] for sig in files.values()), 'dest': dest, 'deleted': delete}
+
 
 def start_import(src, name, date=None, comment='', separate=False, grid=False, organized=False):
     if not os.path.isdir(src): raise ValueError(f'Folder not found: {src}')
@@ -438,8 +517,11 @@ def concat_list(paths):
 def run_ffmpeg(args, job, total_sec, base_done, weight):
     """Run ffmpeg, updating job['done'] (0..100) from its -progress output."""
     ff = find_tool('ffmpeg')
-    # write to "<name>.mp4.part" and rename only when ffmpeg finished: an interrupted merge never looks like a real video
-    out = args[-1]; part = out + '.part'
+    out = args[-1]
+    work = os.path.join(os.path.dirname(out), EXPORT_WORK)
+    os.makedirs(work, exist_ok=True)
+    if os.path.islink(work): raise ValueError('The export work folder must be a local directory.')
+    part = os.path.join(work, f'{EXPORT_HOST}-{os.getpid()}-{uuid.uuid4().hex}.mp4.part')
     args = args[:-1] + ['-f', 'mp4', part]
     p = subprocess.Popen([ff, '-hide_banner', '-v', 'error', '-y', '-progress', 'pipe:1', '-nostats'] + args,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', creationflags=NO_WINDOW)
@@ -451,20 +533,45 @@ def run_ffmpeg(args, job, total_sec, base_done, weight):
             except ValueError: pass
         elif '=' not in line and line.strip(): error = line.strip()
     p.stdout.close()
-    if p.wait() != 0:
+    try:
+        if p.wait() != 0: raise RuntimeError(error or f'ffmpeg failed ({p.returncode})')
+        os.replace(part, out)
+    finally:
         try: os.remove(part)
-        except OSError: pass
-        raise RuntimeError(error or f'ffmpeg failed ({p.returncode})')
-    os.replace(part, out)
+        except FileNotFoundError: pass
+
+
+EXPORT_WORK = '.tesla-export-work'
+EXPORT_HOST = hashlib.sha256(socket.gethostname().encode()).hexdigest()[:16]
+
+
+def process_finished(pid):
+    if os.name == 'nt':
+        kernel = ctypes.windll.kernel32
+        kernel.OpenProcess.restype = ctypes.wintypes.HANDLE
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle: return kernel.GetLastError() == 87     # no such process
+        try: return kernel.WaitForSingleObject(ctypes.wintypes.HANDLE(handle), 0) == 0
+        finally: kernel.CloseHandle(ctypes.wintypes.HANDLE(handle))
+    try: os.kill(pid, 0)
+    except ProcessLookupError: return True
+    except (PermissionError, OverflowError): pass
+    return False
+
 
 def clean_partials():
-    """Remove leftovers of merges that were cut off (app closed or PC shut down mid-merge)."""
-    for root, dirs, files in os.walk(LIBRARY):
-        dirs[:] = [d for d in dirs if not d.startswith(('_', '.'))]
-        for f in files:
-            if f.endswith('.mp4.part'):
-                try: os.remove(os.path.join(root, f)); print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} removed unfinished {f}')
+    pattern = re.compile(rf'{EXPORT_HOST}-([1-9][0-9]{{0,9}})-[0-9a-f]{{32}}\.mp4\.part')
+    for root, dirs, _ in os.walk(LIBRARY):
+        if EXPORT_WORK in dirs:
+            work = os.path.join(root, EXPORT_WORK)
+            if not os.path.islink(work):
+                try:
+                    for name in os.listdir(work):
+                        match = pattern.fullmatch(name)
+                        if match and process_finished(int(match[1])):
+                            os.remove(os.path.join(work, name))
                 except OSError: pass
+        dirs[:] = [d for d in dirs if not d.startswith(('_', '.')) and d.casefold() != ORIGINALS.casefold()]
 
 def start_export(segs, out_dir, title, separate, grid, stem=None):
     if not find_tool('ffmpeg'): raise RuntimeError('Install FFmpeg to merge or export video. On macOS, run brew install ffmpeg.')
@@ -621,7 +728,11 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b'{}')
         u = urlparse(self.path).path
         try:
-            if u == '/api/delete':
+            if u in ('/api/verify-import', '/api/delete-verified'):
+                with LOCK:
+                    result = verify_usb_import(body['src'], body['dest'], delete=u == '/api/delete-verified')
+                self.send_json(result)
+            elif u == '/api/delete':
                 paths = body.get('paths') or []
                 bad = [p for p in paths if not allowed_delete(p)]
                 if bad: return self.send_json({'error': 'Not allowed to delete: ' + ', '.join(bad)}, 400)

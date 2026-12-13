@@ -91,8 +91,17 @@
   <label><input type="checkbox" id="impSep"> One joined video per camera <span class="muted">(fast, original quality)</span></label>
   <p class="muted" id="mergeHelp" hidden>Install FFmpeg to create merged videos. Original clips can be imported now.</p>
   <div class="path" id="impPath"></div>
-  <div class="btns"><button id="impDlgCancel">Cancel</button><button class="pri" id="impDlgGo">⤓ Import</button></div>
+  <button id="impExisting" class="text-action">Check an existing library copy</button>
+  <div class="btns"><button id="impDlgCancel">Cancel</button><button class="pri" id="impDlgGo">Save to library</button><button id="impSaveDelete">Save &amp; delete…</button></div>
 </div></div>
+<dialog id="verifyDialog" class="dlgbox" aria-labelledby="verifyTitle">
+  <h3 id="verifyTitle">Check saved footage</h3>
+  <p id="verifySource"></p>
+  <label>Saved event <select id="verifyDest"></select></label>
+  <p id="verifyStatus" role="status" aria-live="polite"></p>
+  <div class="btns"><button id="verifyClose">Close</button><button id="verifyOpen">View saved event</button>
+    <button id="verifySave">Save another copy</button><button id="verifyCheck">Verify again</button><button class="del" id="verifyDelete" disabled>Delete from Tesla USB…</button></div>
+</dialog>
 <div class="dlg" id="expDlg"><div class="dlgbox">
   <h3>Export continuous video</h3>
   <label>From <select id="expFrom"></select></label>

@@ -2,6 +2,7 @@
 import concurrent.futures
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+import os
 import tempfile
 import threading
 import time
@@ -72,6 +73,47 @@ class DashboardTests(unittest.TestCase):
         with patch.object(server, 'usb_roots') as drives:
             self.assertTrue(server.allowed_read(str(self.library / 'clip.mp4')))
             drives.assert_not_called()
+
+    def test_export_cleanup_preserves_originals_and_active_exports(self):
+        dest = self.library / 'Event' / server.MERGED
+        work = dest / server.EXPORT_WORK
+        work.mkdir(parents=True)
+        orphan = work / f'{server.EXPORT_HOST}-1234-{"a" * 32}.mp4.part'
+        active = work / f'{server.EXPORT_HOST}-{os.getpid()}-{"b" * 32}.mp4.part'
+        original = self.library / 'Event' / server.ORIGINALS / 'user-copy.mp4.part'
+        original.parent.mkdir()
+        kept = [original, dest / 'existing.mp4.part', active, work / 'unrelated.mp4.part']
+        for p in [orphan, *kept]: p.write_bytes(b'keep unless owned and abandoned')
+        with patch.object(server, 'process_finished', side_effect=lambda pid: pid != os.getpid()):
+            server.clean_partials()
+        self.assertFalse(orphan.exists())
+        self.assertTrue(all(p.exists() for p in kept))
+
+    def test_verified_delete_rechecks_all_files_before_removing_any(self):
+        usb = self.root / 'TeslaCam'
+        src = usb / 'SavedClips' / 'Event'
+        src.mkdir(parents=True)
+        saved = self.library / 'Event' / server.ORIGINALS
+        saved.mkdir(parents=True)
+        for folder in (src, saved):
+            (folder / 'front.mp4').write_bytes(b'front')
+            (folder / 'rear.mp4').write_bytes(b'rear')
+        with patch.object(server, 'usb_roots', return_value=[str(usb)]):
+            check = lambda delete=False: server.verify_usb_import(str(src), str(saved.parent), delete)
+            self.assertEqual(check()['files'], 2)
+            (saved / 'rear.mp4').write_bytes(b'xxxx')
+            with self.assertRaises(ValueError): check(True)
+            self.assertEqual((src / 'front.mp4').read_bytes(), b'front')
+            self.assertTrue((src / 'rear.mp4').exists())
+            (saved / 'rear.mp4').write_bytes(b'rear')
+            (src / 'new.mp4').touch()
+            with self.assertRaises(ValueError): check(True)
+            (saved / 'new.mp4').touch()
+            (src / '.DS_Store').touch()
+            self.assertTrue(check(True)['deleted'])
+            self.assertEqual([p.name for p in src.iterdir()], ['.DS_Store'])
+            self.assertEqual((saved / 'rear.mp4').read_bytes(), b'rear')
+            with self.assertRaises(ValueError): server.verify_usb_import(str(usb), str(saved.parent), True)
 
     def test_mac_drive_status_and_eject(self):
         volume = self.root / 'Tesla USB'

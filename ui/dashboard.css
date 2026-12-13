@@ -338,3 +338,8 @@
 
   .event-marker { color: #ff9b92; }
   .vthumb:focus-visible { outline-offset: -3px; }
+
+#verifyDialog::backdrop { background: rgba(0,0,0,.68); }
+#verifyDialog select { max-width: 100%; }
+#verifyDialog p { overflow-wrap: anywhere; }
+#verifyDialog .btns, #impDlg .btns { flex-wrap: wrap; }

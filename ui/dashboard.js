@@ -348,7 +348,7 @@ async function deleteDay(k) {
   const notOnPc = D.events.filter(e => impState(e.path).state !== 'done').length;
   const msg = `Delete EVERYTHING recorded on ${fmtDay(k)} from the Tesla drive?\n\n${lines.join('\n')}\n   = ${MB(D.size)}\n\n` +
     (notOnPc ? `⚠ ${plural(notOnPc, 'event')} from this day ${notOnPc === 1 ? 'is' : 'are'} NOT copied to your library.\n` : '✓ All events from this day are already in your library.\n') +
-    `\nThis permanently deletes the selected footage from the drive.`;
+    `\nDelete day skips copy verification and permanently removes the listed footage. To verify a saved event first, use Check saved copy.`;
   if (!confirm(msg)) return;
   if (P.style.display === 'flex' && cur && cur.usbPath && (D.events.some(e => e.path === cur.usbPath) || (D.recent.length && usbByPath(cur.usbPath)?.kind === 'RecentClips'))) closePlayer();
   const paths = D.events.map(e => e.path).concat(...D.recent.map(s => Object.values(s.cams)));
@@ -382,6 +382,7 @@ function impPreview() {
 function usbEventDir(e) { const [y, m] = impDate(e).split('-'); return joinPath(LIBRARY, y, y + '-' + m + ' ' + MONTHS[+m - 1], cleanName(usbName(e))); }
 function openImport(e) {
   impEvent = e;
+  $('#impExisting').hidden = !LIB.length;
   $('#impWhat').textContent = `${usbName(e)} · ${plural(e.segments.length, 'minute')} · ${MB(e.size)}`;
   $('#impCmt').value = ''; $('#impGrid').checked = HAS_FFMPEG && impPrefs.grid; $('#impSep').checked = HAS_FFMPEG && impPrefs.sep;
   $('#impGrid').disabled = $('#impSep').disabled = !HAS_FFMPEG;
@@ -391,7 +392,11 @@ function openImport(e) {
 ['impCmt', 'impGrid', 'impSep'].forEach(id => $('#' + id).addEventListener('input', impPreview));
 $('#impDlgCancel').onclick = () => $('#impDlg').style.display = 'none';
 $('#impCmt').addEventListener('keydown', ev => { if (ev.key === 'Enter') $('#impDlgGo').click(); if (ev.key === 'Escape') $('#impDlgCancel').click(); });
-$('#impDlgGo').onclick = async () => {
+const reviewJobs = new Set();
+$('#impDlgGo').onclick = () => saveEvent(false);
+$('#impSaveDelete').onclick = () => saveEvent(true);
+$('#impExisting').onclick = () => { $('#impDlg').style.display = 'none'; reviewCopy(impEvent.path); };
+async function saveEvent(reviewAfter) {
   const e = impEvent; if (!e || IMPORT_STARTING.has(e.path)) return;
   impPrefs.grid = $('#impGrid').checked; impPrefs.sep = $('#impSep').checked; localStorage.setItem('impPrefs', JSON.stringify(impPrefs));
   IMPORT_STARTING.add(e.path); setTimeout(() => IMPORT_STARTING.delete(e.path), 4000);
@@ -399,6 +404,7 @@ $('#impDlgGo').onclick = async () => {
   try {
     const job = await api('/api/import', { src: e.path, name: usbName(e), date: impDate(e), comment: $('#impCmt').value,
       grid: impPrefs.grid, separate: impPrefs.sep, organized: true });
+    if (reviewAfter) reviewJobs.add(job.id);
     toast(`Copying to your library: ${job.name}`); pollJobs();
   } catch (x) { alert(x.message); }
 };
@@ -466,10 +472,13 @@ document.addEventListener('click', async ev => {
     IMPORT_STARTING.add(e.path); setTimeout(() => IMPORT_STARTING.delete(e.path), 4000);
     document.querySelectorAll('[data-uimp]').forEach(b => { if (b.dataset.uimp === e.path) { b.disabled = true; b.textContent = 'Starting…'; } });
     IMPORT_STARTING.delete(e.path); updateImpButtons();
-    if (st.state === 'done' && !confirm(`This event is already in your library as "${st.name}".\n\nImport another copy?`)) return;
+    if (st.state === 'done') return reviewCopy(e.path, st.dest);
     openImport(e);
   }
-  if (dl) { const e = usbByPath(dl.dataset.udel); if (await del([e.path], `this event (${MB(e.size)})`)) { usbLoaded = false; loadUsb(); } }
+  if (dl) { const e = usbByPath(dl.dataset.udel);
+    const saved = savedCopy(e.path);
+    if (saved) return reviewCopy(e.path, saved.path);
+    if (await del([e.path], `this event (${MB(e.size)})`)) { usbLoaded = false; loadUsb(); } }
 });
 
 // ---------------------------------------------------------------- import
@@ -484,19 +493,92 @@ $('#impGo').onclick = async () => {
 // ---- import state per drive event: idle / copying N% / done (on the PC)
 let JOBS_NOW = [];
 const IMPORT_STARTING = new Set();
+// Mount names and drive letters can change when a USB stick reconnects.
+function eventKey(path) {
+  return (path || '').replaceAll(String.fromCharCode(92), '/').match(/(?:^|\/)TeslaCam\/(SavedClips\/[^/]+|SentryClips\/[^/]+|RecentClips)\/?$/i)?.[1].toLowerCase();
+}
+function savedCopy(src) {
+  const key = eventKey(src);
+  return LIB.find(e => e.importedFrom === src) || (key && LIB.find(e => eventKey(e.importedFrom) === key));
+}
+
+const verifyDialog = $('#verifyDialog');
+let reviewSource = '', reviewSerial = 0;
+function reviewCopy(src, dest) {
+  if (verifyDialog.open) return;
+  reviewSource = src;
+  $('#verifySave').disabled = $('#verifyClose').disabled = $('#verifyDest').disabled = false;
+  $('#verifySource').textContent = src;
+  const select = $('#verifyDest');
+  select.replaceChildren(new Option('Choose a library event', ''));
+  LIB.forEach(e => select.add(new Option(e.path.slice(LIBRARY.length + 1), e.path)));
+  select.value = dest || savedCopy(src)?.path || '';
+  $('#verifyStatus').textContent = 'Choose the event containing your saved originals.';
+  verifyDialog.showModal();
+  checkSaved(false);
+}
+async function checkSaved(remove) {
+  const src = reviewSource, dest = $('#verifyDest').value;
+  const serial = ++reviewSerial;
+  const status = $('#verifyStatus');
+  $('#verifyDelete').disabled = true;
+  $('#verifyCheck').disabled = true;
+  $('#verifyOpen').disabled = !dest;
+  if (!dest) { status.textContent = 'Choose the event containing your saved originals.'; return; }
+  if (remove && !confirm('Permanently delete the verified originals from this Tesla USB event? Your library copy stays saved.')) {
+    $('#verifyDelete').disabled = false; $('#verifyCheck').disabled = false; return;
+  }
+  if (remove && cur?.usbPath === src && P.style.display === 'flex') closePlayer();
+  $('#verifySave').disabled = $('#verifyOpen').disabled = remove;
+  $('#verifyDest').disabled = $('#verifyClose').disabled = remove;
+  status.textContent = remove ? 'Rechecking both copies before deletion…' : 'Comparing the original files byte for byte…';
+  try {
+    const r = await api(remove ? '/api/delete-verified' : '/api/verify-import', { src, dest });
+    if (serial !== reviewSerial) return;
+    if (remove) {
+      verifyDialog.close(); usbLoaded = false; await loadUsb();
+      toast(`Deleted ${plural(r.files, 'verified file')} from the Tesla USB. Your library copy is saved.`, 6500);
+    } else {
+      status.textContent = `Verified · ${plural(r.files, 'file')} match · ${MB(r.bytes)}`;
+      $('#verifyDelete').disabled = false;
+    }
+  } catch (error) {
+    if (serial === reviewSerial) status.textContent = error.message;
+  } finally {
+    if (serial === reviewSerial) {
+      $('#verifySave').disabled = $('#verifyCheck').disabled = $('#verifyOpen').disabled = false;
+      $('#verifyDest').disabled = $('#verifyClose').disabled = false;
+    }
+  }
+}
+$('#verifyDest').onchange = $('#verifyCheck').onclick = () => checkSaved(false);
+$('#verifyDelete').onclick = () => checkSaved(true);
+$('#verifyClose').onclick = () => verifyDialog.close();
+verifyDialog.oncancel = e => { if ($('#verifyClose').disabled) e.preventDefault(); };
+verifyDialog.onclose = () => { reviewSerial++; $('#verifyDest').disabled = $('#verifyClose').disabled = false; };
+$('#verifySave').onclick = () => {
+  const e = usbByPath(reviewSource);
+  if (e) { verifyDialog.close(); openImport(e); }
+};
+$('#verifyOpen').onclick = () => {
+  const ev = LIB.find(e => e.path === $('#verifyDest').value);
+  if (!ev) return;
+  verifyDialog.close(); if (P.style.display === 'flex') closePlayer();
+  $('.tab[data-v="vLib"]').click(); showLib(ev);
+};
 function impState(src) {
   const j = JOBS_NOW.filter(x => x.kind !== 'export' && x.src === src).pop();
   if (j && ['counting', 'copying'].includes(j.state)) return { state: 'copying', pct: j.total ? Math.round(j.done / j.total * 100) : 0 };
   if (j && j.state === 'error') return { state: 'error', msg: j.error };
   const x = JOBS_NOW.filter(y => y.kind === 'export' && y.for_src === src).pop();   // merged videos being made
   if (x && ['preparing', 'exporting'].includes(x.state)) return { state: 'copying', merging: true, pct: Math.round(x.done) };
-  const saved = LIB.find(ev => ev.importedFrom === src || (j?.state === 'done' && ev.path === j.dest));
-  if (saved) return { state: 'done', name: saved.name };
+  const saved = savedCopy(src) || LIB.find(ev => j?.state === 'done' && ev.path === j.dest);
+  if (saved) return { state: 'done', name: saved.name, dest: saved.path };
   return { state: 'idle' };
 }
 function impLabel(src) {
   const s = impState(src);
-  return s.state === 'copying' ? `${s.merging ? 'Merging' : 'Copying'} ${s.pct}%` : s.state === 'done' ? '✓ In library' : s.state === 'error' ? '⚠ Retry import' : '⤓ Import';
+  return s.state === 'copying' ? `${s.merging ? 'Merging' : 'Copying'} ${s.pct}%` : s.state === 'done' ? 'Check saved copy' : s.state === 'error' ? '⚠ Retry import' : '⤓ Import';
 }
 function updateImpButtons() {
   document.querySelectorAll('[data-uimp]').forEach(b => {
@@ -530,8 +612,15 @@ async function pollJobs() {
   let fresh = false;
   jobs.forEach(j => { if (j.state === 'done' && !seenDone.has(j.id)) { seenDone.add(j.id); fresh = true; } });
   if (fresh) await loadLib(selLib && selLib.path);
+  for (const j of jobs) {
+    if (!reviewJobs.has(j.id)) continue;
+    if (j.state === 'error') { reviewJobs.delete(j.id); toast(j.error, 7000); }
+    else if (j.state === 'done' && !verifyDialog.open) {
+      reviewJobs.delete(j.id); reviewCopy(j.src, j.dest);
+    }
+  }
   updateImpButtons();
-  if (jobs.some(j => ['copying', 'counting', 'exporting', 'preparing'].includes(j.state))) pollH = setTimeout(pollJobs, 1500);
+  if (reviewJobs.size || jobs.some(j => ['copying', 'counting', 'exporting', 'preparing'].includes(j.state))) pollH = setTimeout(pollJobs, 1500);
 }
 
 // ---------------------------------------------------------------- player

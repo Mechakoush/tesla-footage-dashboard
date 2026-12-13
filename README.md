@@ -46,7 +46,8 @@ The app serves footage on `127.0.0.1`. Playback and imports work offline. The op
 ### Tesla USB
 - **Live detection:** a banner appears as soon as a Tesla drive with a top-level `TeslaCam` folder is plugged in. There's a ⏏ **Eject** button too.
 - **Map of every Saved/Sentry event,** read from each event's `event.json`. It has filters and a list grouped by day. The scroll position, map view and filters are kept when the list refreshes.
-- **⤓ Import on each event.** This opens the import dialog. The button then shows *Copying %*, *Merging %* and finally *✓ In library*.
+- **Save to library** copies an event from the drive. **Save & delete…** saves it, then opens a byte-for-byte check. You can view the saved event or confirm deletion from the Tesla USB.
+- **Check saved copy** repeats verification for an existing import, including after a restart or a drive-letter change. If you imported a folder manually, use **Check an existing library copy** to select it. **Delete from Tesla USB…** compares the files again after confirmation. Missing or changed originals block verified deletion. The separate *Delete day* action discards a day without this check.
 
 ### Import
 The dialog asks for:
@@ -140,7 +141,7 @@ Use Python 3.12+ for packaging. On macOS, install the Xcode Command Line Tools a
 
 ## Test
 
-Run `python3 -m unittest discover -s tests -v` with Python 3.12+. For the browser smoke test, install Playwright, Chromium and FFmpeg with ffprobe, then run `python3 tests/browser_smoke.py`. Set `CHROMIUM` to a browser executable if needed. The smoke test creates a temporary footage library and checks import integrity, playback, export and layout.
+Run `python3 -m unittest discover -s tests -v` with Python 3.12+. For the browser smoke test, install Playwright, Chromium and FFmpeg with ffprobe, then run `python3 tests/browser_smoke.py`. Set `CHROMIUM` to a browser executable if needed. The smoke test creates a temporary footage library and checks import integrity, playback, export and layout. Run `python3 tests/usb_smoke.py` to test saved-copy verification, remounting the simulated drive, and verified USB deletion.
 
 ## Build the Windows exe
 
