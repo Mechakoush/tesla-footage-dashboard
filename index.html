@@ -241,6 +241,28 @@
   .uitem .acts button { height: 28px; min-width: 28px; padding: 0 8px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
   .uitem .acts [data-uimp] { min-width: 82px !important; }
   .dot { width: 10px; height: 10px; border-width: 2px; box-shadow: none; }
+  .vset { margin: 0 0 16px; }
+  .vsethead { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; font-weight: 600; margin: 0 2px 8px; }
+  .vsethead .muted { font-weight: 400; font-size: 12px; }
+  .vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+  .vtile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; transition: border-color .15s, transform .15s; }
+  .vtile:hover { border-color: #4a7dff; transform: translateY(-1px); }
+  .vtile:first-child .vthumb { outline: 2px solid transparent; }
+  .vthumb { position: relative; aspect-ratio: 16/9; background: #000; }
+  .vthumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .vdur { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.75); color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 4px; }
+  .vplay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 26px; color: #fff; opacity: 0; background: rgba(0,0,0,.35); transition: opacity .15s; }
+  .vtile:hover .vplay { opacity: 1; }
+  .vinfo { display: flex; align-items: center; gap: 8px; padding: 8px 10px; font-size: 12.5px; }
+  .vinfo b { flex: 1; font-weight: 600; }
+  .vinfo button { height: 24px; min-width: 26px; padding: 0 6px; }
+  #vview { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; z-index: 2050; }
+  .vwbox { width: min(1500px, 94vw); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+  .vwhead, .vwfoot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
+  .vwhead b { margin-right: 10px; } .vwhead .sp, .vwfoot .sp { flex: 1; }
+  #vwVideo { width: 100%; max-height: 76vh; background: #000; display: block; }
+  #vwTabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  #vwTabs button.on { background: #2f6bff; border-color: #2f6bff; color: #fff; }
   .selbar { display: none; align-items: center; gap: 8px; position: sticky; top: -26px; z-index: 3; margin: 0 0 8px; padding: 9px 12px;
             background: #2a1b1b; border: 1px solid #5a2a27; border-radius: 10px; font-size: 13px; }
   .selbar .sp { flex: 1; }
@@ -383,6 +405,12 @@
   <div class="btns"><button id="expClose">Close</button><button class="pri" id="expGo">Export</button></div>
 </div></div>
 <div id="lightbox"><img></div>
+<div id="vview"><div class="vwbox">
+  <div class="vwhead"><div><b id="vwTitle"></b><span class="muted" id="vwSet"></span></div><span class="sp"></span>
+    <button id="vwOpen">📁 Show in folder</button><button id="vwClose" title="Close (Esc)">✕</button></div>
+  <video id="vwVideo" controls playsinline></video>
+  <div class="vwfoot"><div id="vwTabs"></div><span class="sp"></span><span class="muted" id="vwInfo"></span></div>
+</div></div>
 <div id="toast"></div>
 
 <script>
@@ -487,7 +515,14 @@ function showLib(ev) {
     ${ev.segments.map((s, i) => { const f = flagged(s); return `<tr class="${f ? 'flag' : ''}" data-row="${i}"><td><input type="checkbox" class="segck" data-i="${i}"></td><td>${fmtT(segDate(s.start))}${f ? ` <b style="color:#d92d20">⚑ ${reasonOf(f.m.reason).label}</b>` : ''}</td><td class="muted">${esc(s.sub || '—')}</td><td>${Object.keys(s.cams).length}</td><td>${MB(s.size)}</td>
       <td style="text-align:right;white-space:nowrap"><button data-play="${i}">▶</button> <button class="del" data-dseg="${i}">🗑</button></td></tr>`; }).join('')}
     </table>` : ''}
-    ${ev.videos.length ? `<h3>Other videos</h3><ul class="files">${ev.videos.map((v, i) => `<li><a href="${media(v.path)}" target="_blank">${esc(v.name)}</a> <span class="muted">${MB(v.size)}</span> <button class="del" data-dvid="${i}" style="padding:1px 6px">🗑</button></li>`).join('')}</ul>` : ''}
+    ${(() => { const { sets, loose } = videoSets(ev);
+      const tile = t => `<div class="vtile" data-vset="${t.set}" data-vi="${t.k}">
+          <div class="vthumb"><video preload="metadata" muted src="${media(t.v.path)}#t=3"></video><span class="vdur"></span><span class="vplay">▶</span></div>
+          <div class="vinfo"><b>${esc(t.label)}</b><span class="muted">${MB(t.v.size)}</span><button class="del" data-dvid="${t.i}" title="Delete this video">🗑</button></div></div>`;
+      return (sets.length ? `<h3>Merged videos</h3>` + sets.map((s, si) => `<div class="vset">
+          <div class="vsethead"><span>${esc(s.title)}</span><span class="muted">${plural(s.items.length, 'video')} · ${MB(s.items.reduce((t, x) => t + x.v.size, 0))}</span></div>
+          <div class="vgrid">${s.items.map(tile).join('')}</div></div>`).join('') : '') +
+        (loose.length ? `<h3>Other videos</h3><div class="vgrid">${loose.map(tile).join('')}</div>` : ''); })()}
     ${ev.photos.length ? `<h3>Photos (${ev.photos.length})</h3><div class="photos">${ev.photos.map((p, i) => `<div class="ph"><img loading="lazy" src="${media(p.path)}" data-big="${media(p.path)}" title="${esc(p.name)}"><button class="del" data-dph="${i}">🗑</button></div>`).join('')}</div>` : ''}
     ${ev.others.length ? `<h3>Other files</h3><ul class="files">${ev.others.map((o, i) => `<li>${esc(o.name)} <span class="muted">${MB(o.size)}</span> <button class="del" data-doth="${i}" style="padding:1px 6px">🗑</button></li>`).join('')}</ul>` : ''}`;
   const P = $('#dPlay'); if (P) P.onclick = () => openPlayer(libToPlayer(ev), 0, 0, false);
@@ -526,7 +561,68 @@ function showLib(ev) {
   const one = (sel, arr, label) => D.querySelectorAll(sel).forEach(b => b.onclick = async ev2 => { ev2.stopPropagation(); const it = arr[+Object.values(b.dataset)[0]]; if (await del([it.path], `"${it.name}"`)) loadLib(ev.path); });
   one('[data-dvid]', ev.videos); one('[data-dph]', ev.photos); one('[data-doth]', ev.others);
   D.querySelectorAll('img[data-big]').forEach(i => i.onclick = () => { $('#lightbox img').src = i.dataset.big; $('#lightbox').style.display = 'flex'; });
+  const VS = videoSets(ev);
+  D.querySelectorAll('.vtile').forEach(t => {
+    const v = t.querySelector('video');
+    v.addEventListener('loadedmetadata', () => { t.querySelector('.vdur').textContent = fmtDur(v.duration); });
+    t.addEventListener('click', e2 => { if (e2.target.closest('button')) return;
+      const list = t.dataset.vset === 'loose' ? VS.loose : VS.sets[+t.dataset.vset].items;
+      const title = t.dataset.vset === 'loose' ? 'Other videos' : VS.sets[+t.dataset.vset].title;
+      openViewer(ev, title, list, +t.dataset.vi); });
+  });
 }
+// ---- merged videos: group "<name> - 4 cameras / front / back / ..." into sets
+const VKIND = [['4 cameras', 'All 4 cameras'], ['4-camera grid', 'All 4 cameras'], ['front', 'Front'], ['back', 'Rear'], ['left_repeater', 'Left side'], ['right_repeater', 'Right side']];
+function videoSets(ev) {
+  const sets = [], loose = [], byKey = {};
+  ev.videos.forEach((v, i) => {
+    const base = v.name.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+    const m = base.match(/^(.*) - (4 cameras|4-camera grid|front|back|left_repeater|right_repeater)$/);
+    if (!m) { loose.push({ v, i, label: base, set: 'loose' }); return; }
+    if (!(m[1] in byKey)) {
+      let title = m[1].startsWith(ev.name) ? m[1].slice(ev.name.length).replace(/^ - /, '') : m[1];
+      title = title.replace(/^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2}) to (\d{2})-(\d{2})-(\d{2})$/, '$2:$3:$4 → $5:$6:$7')
+                   .replace(/ - (\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2}) to (\d{2})-(\d{2})-(\d{2})$/, ' · $2:$3:$4 → $5:$6:$7');
+      byKey[m[1]] = sets.length; sets.push({ title: title || 'Full event', items: [] });
+    }
+    const k = VKIND.findIndex(x => x[0] === m[2]);
+    sets[byKey[m[1]]].items.push({ v, i, label: VKIND[k][1], order: k < 2 ? 0 : k, set: byKey[m[1]] });
+  });
+  sets.forEach(s => { s.items.sort((a, b) => a.order - b.order); s.items.forEach((x, k) => x.k = k); });
+  loose.forEach((x, k) => x.k = k);
+  return { sets, loose };
+}
+const fmtDur = s => !isFinite(s) ? '' : (s >= 3600 ? Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') : Math.floor(s / 60)) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+// ---- single-video viewer: switch between the videos of a set and keep the same moment
+let VW = null;
+function openViewer(ev, title, list, k) {
+  VW = { ev, list, k };
+  $('#vwTitle').textContent = ev.name; $('#vwSet').textContent = title;
+  $('#vwTabs').innerHTML = list.map((x, j) => `<button data-vk="${j}" title="${j + 1}">${esc(x.label)}</button>`).join('');
+  $('#vwTabs').querySelectorAll('button').forEach(b => b.onclick = () => vwShow(+b.dataset.vk, true));
+  $('#vview').style.display = 'flex'; vwShow(k, false);
+}
+function vwShow(k, keepTime) {
+  const vid = $('#vwVideo'), t = keepTime ? vid.currentTime : 0, was = keepTime ? !vid.paused : true;
+  VW.k = k; const x = VW.list[k];
+  vid.src = media(x.v.path);
+  vid.onloadedmetadata = () => { if (t) vid.currentTime = Math.min(t, vid.duration - 0.1); if (was) vid.play().catch(() => {}); };
+  $('#vwTabs').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.vk === k));
+  $('#vwInfo').textContent = `${x.label} · ${MB(x.v.size)}`;
+}
+function closeViewer() { const vid = $('#vwVideo'); vid.pause(); vid.removeAttribute('src'); vid.load(); $('#vview').style.display = 'none'; VW = null; }
+$('#vwClose').onclick = closeViewer;
+$('#vview').addEventListener('click', e => { if (e.target.id === 'vview') closeViewer(); });
+$('#vwOpen').onclick = () => VW && api('/api/reveal', { path: VW.list[VW.k].v.path });
+document.addEventListener('keydown', e => {
+  if (!VW || (e.target.matches && e.target.matches('input, textarea'))) return;
+  e.stopPropagation();                                  // keep the main player's shortcuts out of it
+  if (e.key === 'Escape') closeViewer();
+  else if (/^[1-9]$/.test(e.key) && +e.key <= VW.list.length) vwShow(+e.key - 1, true);
+  else if (e.key === ' ') { e.preventDefault(); const v = $('#vwVideo'); v.paused ? v.play() : v.pause(); }
+  else if (e.key === 'ArrowRight') { $('#vwVideo').currentTime += 5; e.preventDefault(); }
+  else if (e.key === 'ArrowLeft') { $('#vwVideo').currentTime -= 5; e.preventDefault(); }
+}, true);
 $('#lightbox').onclick = () => $('#lightbox').style.display = 'none';
 function libToPlayer(ev) {
   const m = ev.events[0];
