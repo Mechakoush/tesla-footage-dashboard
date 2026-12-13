@@ -71,6 +71,10 @@
   .uitem .acts { margin-left: auto; display: flex; gap: 4px; flex: none; }
   .uitem .acts button { padding: 2px 7px; font-size: 12px; }
   .uitem.done { opacity: .55; }
+  .dayhead { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; justify-content: space-between;
+             padding: 7px 14px; background: #1a1f27; border-bottom: 1px solid var(--line); border-top: 1px solid var(--line); }
+  .dayhead .w { color: var(--muted); font-size: 12px; }
+  .dayhead button { padding: 3px 9px; font-size: 12px; flex: none; }
   .uitem.playing { background: #e8f0fd; box-shadow: inset 3px 0 0 var(--b); }
   button.ok { color: #1e7b34; border-color: #b7dfba; background: #f0faf1; }
   .leaflet-popup-content { font-size: 13px; }
@@ -407,7 +411,7 @@ async function loadUsb() {
   const side = $('#usbSide');
   side.innerHTML = '<div class="empty">Scanning the Tesla USB…</div>';
   let r; try { r = await api('/api/usb'); } catch (e) { side.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  USB = r.events;
+  USB = r.events; buildDays();
   if (!r.roots.length) {
     if (usbMap) usbMap.eachLayer(l => { if (l instanceof L.CircleMarker) usbMap.removeLayer(l); });
     side.innerHTML = '<div class="empty">No Tesla drive connected.<br>Plug it in and it will show up here by itself.</div>'; return;
@@ -438,11 +442,18 @@ async function loadUsb() {
     REASONS.forEach(x => on.has(x.key) || x.key === 'object' ? usbMap.addLayer(layers[x.key]) : usbMap.removeLayer(layers[x.key]));
     const list = USB.filter(e => e.kind === 'RecentClips' || on.has(reasonOf(e.meta.reason).key))
       .sort((a, b) => (b.meta.timestamp || 'z').localeCompare(a.meta.timestamp || 'z'));
+    let lastDay = null;
     $('#ulist').innerHTML = list.map(e => {
+      const k = dayOf(e), D = DAYS.get(k);
+      const head = k !== lastDay && D ? `<div class="dayhead"><div><b>${fmtDay(k)}</b><div class="w">${plural(D.events.length, 'event')}${D.recent.length ? ` + ${plural(D.recent.length, 'RecentClips minute')}` : ''} · ${MB(D.size)}</div></div>
+        <button class="del" data-delday="${k}" title="Delete everything the car recorded on this day from the drive">🗑 Delete day</button></div>` : '';
+      lastDay = k;
       const R = e.kind === 'RecentClips' ? { label: 'RecentClips (rolling buffer)', color: '#555' } : reasonOf(e.meta.reason);
+      return head + (() => {
       const when = e.meta.timestamp ? fmtD(new Date(e.meta.timestamp)) : (e.first ? fmtD(segDate(e.first)) : '');
       return `<div class="uitem" data-upath="${esc(e.path)}"><span class="dot" style="background:${R.color};margin-top:3px"></span><div><div class="t">${R.label}${force(e.meta.reason)}</div><div class="w">${when} · ${esc([e.meta.street, e.meta.city].filter(Boolean).join(', ') || e.kind)} · ${MB(e.size)}</div></div>
         <div class="acts"><button data-uplay="${esc(e.path)}" title="Watch">▶</button><button data-uimp="${esc(e.path)}" style="min-width:74px">⤓ Import</button><button class="del" data-udel="${esc(e.path)}" title="Delete from USB">🗑</button></div></div>`;
+      })();
     }).join('');
     updateImpButtons(); if (cur && cur.usbPath && P.style.display === 'flex') markPlaying(cur.usbPath);
     $('#ulist').querySelectorAll('.uitem').forEach(d => d.onclick = ev => { if (ev.target.closest('button')) return; const m = markers.get(d.dataset.upath); if (m) { usbMap.setView(m.getLatLng(), 16); m.openPopup(); } });
@@ -451,6 +462,43 @@ async function loadUsb() {
   draw();
 }
 const usbByPath = p => USB.find(e => e.path === p);
+
+// ---- days on the drive: every event folder of that date + that date's RecentClips minutes
+let DAYS = new Map();
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function dayOf(e) {
+  if (e.kind === 'RecentClips') { const s = e.segments[e.segments.length - 1]; return s ? s.start.slice(0, 10) : ''; }
+  return e.meta.timestamp ? ymd(new Date(e.meta.timestamp)) : (e.first || '').slice(0, 10);
+}
+const fmtDay = k => new Date(k + 'T12:00:00').toLocaleDateString('en-CA', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+function buildDays() {
+  DAYS = new Map();
+  const get = k => { if (!DAYS.has(k)) DAYS.set(k, { events: [], recent: [], size: 0 }); return DAYS.get(k); };
+  USB.forEach(e => {
+    if (e.kind === 'RecentClips') e.segments.forEach(s => { const D = get(s.start.slice(0, 10)); D.recent.push(s); D.size += s.size || 0; });
+    else { const D = get(dayOf(e)); D.events.push(e); D.size += e.size || 0; }
+  });
+}
+async function deleteDay(k) {
+  const D = DAYS.get(k); if (!D) return;
+  if (D.events.some(e => impState(e.path).state === 'copying')) return alert('An event from this day is still being copied to your PC. Wait for the import to finish, then try again.');
+  const byType = {};
+  D.events.forEach(e => { const l = reasonOf(e.meta.reason).label; byType[l] = (byType[l] || 0) + 1; });
+  const lines = Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([l, n]) => `   • ${n} × ${l}`);
+  if (D.recent.length) lines.push(`   • ${plural(D.recent.length, 'minute')} of RecentClips`);
+  const notOnPc = D.events.filter(e => impState(e.path).state !== 'done').length;
+  const msg = `Delete EVERYTHING recorded on ${fmtDay(k)} from the Tesla drive?\n\n${lines.join('\n')}\n   = ${MB(D.size)}\n\n` +
+    (notOnPc ? `⚠ ${plural(notOnPc, 'event')} from this day ${notOnPc === 1 ? 'is' : 'are'} NOT copied to your PC.\n` : '✓ All events from this day are already on your PC.\n') +
+    `\nUSB drives have no Recycle Bin, so this is PERMANENT.`;
+  if (!confirm(msg)) return;
+  if (P.style.display === 'flex' && cur && cur.usbPath && (D.events.some(e => e.path === cur.usbPath) || (D.recent.length && usbByPath(cur.usbPath)?.kind === 'RecentClips'))) closePlayer();
+  const paths = D.events.map(e => e.path).concat(...D.recent.map(s => Object.values(s.cams)));
+  try {
+    await api('/api/delete', { paths });
+    toast(`Deleted ${fmtDay(k)} from the drive (${MB(D.size)}).`, 5000);
+  } catch (x) { alert('Delete failed: ' + x.message); }
+  usbLoaded = false; loadUsb();
+}
 function usbName(e) {
   const d = e.meta.timestamp ? new Date(e.meta.timestamp) : segDate(e.first);
   const ds = d.toLocaleDateString('en-CA') + ' ' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
@@ -496,6 +544,8 @@ checkDrives();
 pollJobs().catch(() => {});
 
 document.addEventListener('click', async ev => {
+  const dd = ev.target.closest('[data-delday]');
+  if (dd) return deleteDay(dd.dataset.delday);
   const ej = ev.target.closest('[data-eject]');
   if (ej) {
     const drive = ej.dataset.eject;
