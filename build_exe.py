@@ -38,5 +38,11 @@ subprocess.check_call([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--cl
                        '--specpath', BUILD, os.path.join(HERE, 'server.py')])
 src = os.path.join(BUILD, 'dist', 'Tesla Footage.exe')
 dst = os.path.join(LIBRARY, 'Tesla Footage.exe')
-shutil.copy2(src, dst)
+old = dst + '.old'
+try: os.remove(old)                     # left over from a previous build while the app was open
+except OSError: pass
+try: shutil.copy2(src, dst)
+except PermissionError:                 # the app is running: Windows allows renaming a running exe
+    os.replace(dst, old); shutil.copy2(src, dst)
+    print('The app was open: the new version is used the next time you start it.')
 print('Built:', dst, f'({os.path.getsize(dst) / 1e6:.1f} MB)')

@@ -71,6 +71,8 @@
   .uitem .acts { margin-left: auto; display: flex; gap: 4px; flex: none; }
   .uitem .acts button { padding: 2px 7px; font-size: 12px; }
   .uitem.done { opacity: .55; }
+  .uitem.playing { background: #e8f0fd; box-shadow: inset 3px 0 0 var(--b); }
+  button.ok { color: #1e7b34; border-color: #b7dfba; background: #f0faf1; }
   .leaflet-popup-content { font-size: 13px; }
 
   /* import */
@@ -85,7 +87,28 @@
   /* player */
   #player { position: fixed; inset: 0; background: rgba(10,12,16,.97); display: none; flex-direction: column; color: #eee; z-index: 2000; }
   #ptop { display: flex; align-items: center; gap: 14px; padding: 10px 16px; font-size: 14px; }
-  #ptop .x { margin-left: auto; font-size: 26px; cursor: pointer; color: #aaa; line-height: 1; }
+  #ptop .x { margin-left: 4px; font-size: 26px; cursor: pointer; color: #aaa; line-height: 1; }
+  #ptitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #pdock { display: none; gap: 2px; }
+  #pdock button { background: transparent; color: #bbb; border: 1px solid #3a404b; padding: 2px 7px; font-size: 12px; line-height: 16px; }
+  #pdock button:hover { background: #2a303a; color: #fff; }
+  /* floating mini-player (Tesla USB tab): drag by the title bar, resize from the bottom-right corner */
+  #player.float { inset: auto; border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.45); resize: both; overflow: hidden;
+                  min-width: 380px; min-height: 280px; z-index: 1500; background: rgba(10,12,16,.96); }
+  #player.float #ptop { cursor: move; padding: 6px 10px; font-size: 13px; user-select: none; }
+  #player.float #pdock { display: flex; }
+  #player.float #grid { padding: 0 8px; gap: 3px; }
+  #player.float #pbar { padding: 6px 8px 8px; gap: 5px; }
+  #player.float #tlLbl span:nth-child(2) { display: none; }
+  #player.float #ctrls { flex-wrap: wrap; gap: 4px; }
+  #player.float #ctrls button, #player.float #ctrls select { padding: 3px 7px; font-size: 12px; }
+  #player.float #bexp, #player.float #bdelseg { font-size: 0 !important; }
+  #player.float #bexp::before { content: '⤓'; font-size: 13px; }
+  #player.float #bdelseg::before { content: '🗑'; font-size: 13px; }
+  #player.float #clock { font-size: 12px; }
+  #player.dragging { opacity: .85; transition: none; }
+  #player.snapping { transition: left .15s, top .15s; }
+  #snapHint { position: fixed; border: 2px dashed #5b8def; background: rgba(91,141,239,.12); border-radius: 10px; pointer-events: none; display: none; z-index: 1490; }
   #grid { flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 4px; padding: 0 16px; min-height: 0; }
   #grid.solo { grid-template-columns: 1fr; grid-template-rows: 1fr; }
   #grid.solo .cell:not(.big) { display: none; }
@@ -175,7 +198,10 @@
 </main>
 
 <div id="player">
-  <div id="ptop"><div id="ptitle"></div><span class="x" id="pclose" title="Close (Esc)">×</span></div>
+  <div id="ptop"><div id="ptitle"></div>
+    <span id="pdock"><button data-snap="tl" title="Top-left corner">◰</button><button data-snap="tr" title="Top-right corner">◳</button><button data-snap="c" title="Middle">▣</button><button data-snap="bl" title="Bottom-left corner">◱</button><button data-snap="br" title="Bottom-right corner">◲</button></span>
+    <button id="pmode" title="Switch between floating window and full screen" style="background:transparent;color:#bbb;border:1px solid #3a404b;padding:2px 8px;font-size:12px">⛶ Full screen</button>
+    <span class="x" id="pclose" title="Close (Esc)">×</span></div>
   <div id="grid"></div>
   <div id="pbar">
     <div id="tl"><div id="tlTrack"><div id="tlSegs"></div></div><div id="tlHead"></div><div id="tlHover"></div></div>
@@ -191,11 +217,13 @@
       <button id="bev" title="Jump to event moment">⚑ Event</button>
       <span id="clock"></span>
       <span class="sp"></span>
+      <button id="pimp" class="pri" style="display:none">⤓ Import</button>
       <button id="bexp" title="Join clips into continuous video files">⤓ Export video</button>
       <button class="del" id="bdelseg" title="Delete this 1-minute clip (all cameras)">🗑 Delete this clip</button>
     </div>
   </div>
 </div>
+<div id="snapHint"></div>
 <div class="dlg" id="expDlg"><div class="dlgbox">
   <h3>Export continuous video</h3>
   <label>From <select id="expFrom"></select></label>
@@ -335,6 +363,7 @@ async function loadUsb() {
   if (!usbMap) {
     usbMap = L.map('usbMap');
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles &copy; Esri' }).addTo(usbMap);
+    usbMap.on('popupopen', updateImpButtons);
   }
   usbMap.eachLayer(l => { if (l instanceof L.CircleMarker) usbMap.removeLayer(l); });
   const counts = {}, layers = {}, markers = new Map();
@@ -361,8 +390,9 @@ async function loadUsb() {
       const R = e.kind === 'RecentClips' ? { label: 'RecentClips (rolling buffer)', color: '#555' } : reasonOf(e.meta.reason);
       const when = e.meta.timestamp ? fmtD(new Date(e.meta.timestamp)) : (e.first ? fmtD(segDate(e.first)) : '');
       return `<div class="uitem" data-upath="${esc(e.path)}"><span class="dot" style="background:${R.color};margin-top:3px"></span><div><div class="t">${R.label}${force(e.meta.reason)}</div><div class="w">${when} · ${esc([e.meta.street, e.meta.city].filter(Boolean).join(', ') || e.kind)} · ${MB(e.size)}</div></div>
-        <div class="acts"><button data-uplay="${esc(e.path)}" title="Watch">▶</button><button data-uimp="${esc(e.path)}" title="Copy to library">⤓</button><button class="del" data-udel="${esc(e.path)}" title="Delete from USB">🗑</button></div></div>`;
+        <div class="acts"><button data-uplay="${esc(e.path)}" title="Watch">▶</button><button data-uimp="${esc(e.path)}" style="min-width:74px">⤓ Import</button><button class="del" data-udel="${esc(e.path)}" title="Delete from USB">🗑</button></div></div>`;
     }).join('');
+    updateImpButtons(); if (cur && cur.usbPath && P.style.display === 'flex') markPlaying(cur.usbPath);
     $('#ulist').querySelectorAll('.uitem').forEach(d => d.onclick = ev => { if (ev.target.closest('button')) return; const m = markers.get(d.dataset.upath); if (m) { usbMap.setView(m.getLatLng(), 16); m.openPopup(); } });
   };
   side.querySelectorAll('[data-f]').forEach(c => c.onchange = draw);
@@ -411,6 +441,7 @@ function showDriveBar(state, d) {
 }
 $('#driveX').onclick = () => { driveHidden = true; $('#driveBar').style.display = 'none'; };
 checkDrives();
+pollJobs().catch(() => {});
 
 document.addEventListener('click', async ev => {
   const ej = ev.target.closest('[data-eject]');
@@ -423,11 +454,23 @@ document.addEventListener('click', async ev => {
     return;
   }
   const pl = ev.target.closest('[data-uplay]'), im = ev.target.closest('[data-uimp]'), dl = ev.target.closest('[data-udel]');
-  if (pl) { const e = usbByPath(pl.dataset.uplay); openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')), segs: e.segments, eventTs: e.meta.timestamp, outDir: LIBRARY + '\\Exports', exportTitle: usbName(e), onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true); }
+  if (pl) {
+    const e = usbByPath(pl.dataset.uplay);
+    openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')),
+      segs: e.segments, eventTs: e.meta.timestamp, outDir: LIBRARY + '\\Exports', exportTitle: usbName(e), floating: true, usbPath: e.path,
+      onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true);
+    markPlaying(e.path); updateImpButtons();
+  }
   if (im) {
-    const e = usbByPath(im.dataset.uimp);
-    const name = prompt('Name for this event in your library:', usbName(e)); if (!name) return;
-    try { await api('/api/import', { src: e.path, name }); toast('Importing… see the Import tab for progress.'); pollJobs(); } catch (x) { alert(x.message); }
+    const e = usbByPath(im.dataset.uimp); if (!e) return;
+    const st = impState(e.path);
+    if (st.state === 'copying') return;
+    if (st.state === 'done' && !confirm(`This event is already on your PC as "${st.name}".\n\nImport another copy?`)) return;
+    try {
+      const job = await api('/api/import', { src: e.path, name: usbName(e) });
+      IMPORTED[e.path] = job.name; localStorage.setItem('importedSrc', JSON.stringify(IMPORTED));
+      toast(`Copying to your PC as "${job.name}"…`); pollJobs();
+    } catch (x) { alert(x.message); }
   }
   if (dl) { const e = usbByPath(dl.dataset.udel); if (await del([e.path], `this event (${MB(e.size)})`)) { usbLoaded = false; loadUsb(); } }
 });
@@ -440,10 +483,41 @@ $('#impGo').onclick = async () => {
   try { await api('/api/import', { src, name: $('#impName').value.trim() }); $('#impSrc').value = ''; $('#impName').value = ''; delete $('#impName').dataset.touched; pollJobs(); }
   catch (e) { alert('Import failed: ' + e.message); }
 };
+// ---- import state per drive event: idle / copying N% / done (on the PC)
+const IMPORTED = (() => { try { return JSON.parse(localStorage.getItem('importedSrc')) || {}; } catch { return {}; } })();
+let JOBS_NOW = [];
+function impState(src) {
+  const j = JOBS_NOW.filter(x => x.kind !== 'export' && x.src === src).pop();
+  if (j && ['counting', 'copying'].includes(j.state)) return { state: 'copying', pct: j.total ? Math.round(j.done / j.total * 100) : 0 };
+  if (j && j.state === 'error') return { state: 'error', msg: j.error };
+  const name = (j && j.state === 'done') ? j.name : IMPORTED[src];
+  if (name && (typeof LIB === 'undefined' || LIB.some(ev => ev.name === name))) return { state: 'done', name };
+  return { state: 'idle' };
+}
+function impLabel(src) {
+  const s = impState(src);
+  return s.state === 'copying' ? `Copying ${s.pct}%` : s.state === 'done' ? '✓ On PC' : s.state === 'error' ? '⚠ Retry import' : '⤓ Import';
+}
+function updateImpButtons() {
+  document.querySelectorAll('[data-uimp]').forEach(b => {
+    const s = impState(b.dataset.uimp);
+    b.textContent = impLabel(b.dataset.uimp);
+    b.classList.toggle('pri', s.state === 'idle' || s.state === 'error');
+    b.classList.toggle('ok', s.state === 'done');
+    b.disabled = s.state === 'copying';
+    b.title = s.state === 'done' ? `Already copied to your PC as "${s.name}"` : s.state === 'error' ? s.msg : 'Copy this event to your PC library';
+  });
+  const pi = $('#pimp');
+  if (pi) { pi.style.display = cur && cur.usbPath && P.style.display === 'flex' ? '' : 'none'; if (cur && cur.usbPath) pi.dataset.uimp = cur.usbPath; }
+}
+function markPlaying(path) {
+  document.querySelectorAll('.uitem').forEach(d => d.classList.toggle('playing', d.dataset.upath === path));
+}
+
 let pollH = null, seenDone = new Set();
 async function pollJobs() {
   clearTimeout(pollH);
-  const jobs = await api('/api/jobs');
+  const jobs = await api('/api/jobs'); JOBS_NOW = jobs;
   $('#jobs').innerHTML = jobs.length ? jobs.slice().reverse().map(j => {
     const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
     const exp = j.kind === 'export';
@@ -455,7 +529,8 @@ async function pollJobs() {
   }).join('') : 'No imports yet.';
   let fresh = false;
   jobs.forEach(j => { if (j.state === 'done' && !seenDone.has(j.id)) { seenDone.add(j.id); fresh = true; } });
-  if (fresh) loadLib(selLib && selLib.path);
+  if (fresh) await loadLib(selLib && selLib.path);
+  updateImpButtons();
   if (jobs.some(j => ['copying', 'counting', 'exporting', 'preparing'].includes(j.state))) pollH = setTimeout(pollJobs, 1500);
 }
 
@@ -582,11 +657,81 @@ function openPlayer(item, idx, at, autoplay) {
   $('#ptitle').innerHTML = `<b>${esc(item.title)}</b>`;
   segsel.innerHTML = cur.segs.map((s, i) => `<option value="${i}">${optLabel(s, i)}</option>`).join('');
   $('#bev').style.display = cur.eventTimes.length ? '' : 'none';
+  const wasOpen = P.style.display === 'flex';
   P.style.display = 'flex';
+  setFloat(!!item.floating && localStorage.getItem('playerFull') !== '1');
   if (usbMap) usbMap.closePopup();
-  setPlaying(!!autoplay); layout(); requestAnimationFrame(loop);
+  setPlaying(!!autoplay); layout(); if (!wasOpen) requestAnimationFrame(loop);
   if (idx == null) goEvent(); else goto(idx, at || 0);
 }
+
+// ---- floating mini-player: drag anywhere over the map, snap to corners / middle, resize from the corner
+const snapHint = $('#snapHint');
+const area = () => { const m = $('#usbMap').getBoundingClientRect(); return m.width ? m : { left: 0, top: 52, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight - 52 }; };
+const PAD = 12;
+function snapRect(where, w, h) {
+  const a = area();
+  const L = a.left + PAD, R = a.right - w - PAD, T = a.top + PAD, B = a.bottom - h - PAD;
+  return { tl: [L, T], tr: [R, T], bl: [L, B], br: [R, B], c: [a.left + (a.width - w) / 2, a.top + (a.height - h) / 2] }[where];
+}
+function placeFloat(x, y, w, h, animate) {
+  const a = area();
+  w = Math.min(w, a.width - 2 * PAD); h = Math.min(h, a.height - 2 * PAD);
+  x = Math.min(Math.max(x, a.left + 4), a.right - w - 4); y = Math.min(Math.max(y, a.top + 4), a.bottom - h - 4);
+  P.classList.toggle('snapping', !!animate);
+  Object.assign(P.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+  if (animate) setTimeout(() => P.classList.remove('snapping'), 180);
+}
+function saveFloat() {
+  const r = P.getBoundingClientRect(), a = area();
+  localStorage.setItem('floatPos', JSON.stringify({ fx: (r.left - a.left) / a.width, fy: (r.top - a.top) / a.height, w: r.width, h: r.height }));
+}
+function setFloat(on) {
+  P.classList.toggle('float', on);
+  $('#pmode').textContent = on ? '⛶ Full screen' : '❐ Float';
+  $('#pmode').style.display = cur && cur.floating ? '' : 'none';
+  if (!on) { ['left', 'top', 'width', 'height'].forEach(k => P.style[k] = ''); return; }
+  const a = area();
+  let s = null; try { s = JSON.parse(localStorage.getItem('floatPos')); } catch {}
+  const w = s ? s.w : Math.max(420, Math.min(640, a.width * 0.48)), h = s ? s.h : Math.max(320, w * 0.78);
+  if (s) placeFloat(a.left + s.fx * a.width, a.top + s.fy * a.height, w, h); else { const [x, y] = snapRect('br', w, h); placeFloat(x, y, w, h); }
+}
+$('#pmode').onclick = () => {
+  const goFull = P.classList.contains('float');
+  localStorage.setItem('playerFull', goFull ? '1' : '0'); setFloat(!goFull);
+};
+$('#pdock').addEventListener('click', e => {
+  const b = e.target.closest('[data-snap]'); if (!b) return;
+  const r = P.getBoundingClientRect(), [x, y] = snapRect(b.dataset.snap, r.width, r.height);
+  placeFloat(x, y, r.width, r.height, true); setTimeout(saveFloat, 200);
+});
+// which snap spot (if any) is the window close to while dragging
+function nearSnap(x, y, w, h) {
+  let best = null, bd = 70;
+  for (const k of ['tl', 'tr', 'bl', 'br', 'c']) { const [sx, sy] = snapRect(k, w, h); const d = Math.hypot(sx - x, sy - y); if (d < bd) { bd = d; best = k; } }
+  return best;
+}
+let fdrag = null;
+$('#ptop').addEventListener('mousedown', e => {
+  if (!P.classList.contains('float') || e.target.closest('button, .x')) return;
+  const r = P.getBoundingClientRect(); fdrag = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height, snap: null };
+  P.classList.add('dragging'); e.preventDefault();
+});
+window.addEventListener('mousemove', e => {
+  if (!fdrag) return;
+  placeFloat(e.clientX - fdrag.dx, e.clientY - fdrag.dy, fdrag.w, fdrag.h);
+  const r = P.getBoundingClientRect(); fdrag.snap = nearSnap(r.left, r.top, r.width, r.height);
+  if (fdrag.snap) { const [sx, sy] = snapRect(fdrag.snap, r.width, r.height); Object.assign(snapHint.style, { display: 'block', left: sx + 'px', top: sy + 'px', width: r.width + 'px', height: r.height + 'px' }); }
+  else snapHint.style.display = 'none';
+});
+window.addEventListener('mouseup', () => {
+  if (!fdrag) return;
+  P.classList.remove('dragging'); snapHint.style.display = 'none';
+  if (fdrag.snap) { const r = P.getBoundingClientRect(), [x, y] = snapRect(fdrag.snap, r.width, r.height); placeFloat(x, y, r.width, r.height, true); }
+  fdrag = null; setTimeout(saveFloat, 200);
+});
+new ResizeObserver(() => { if (P.classList.contains('float') && !fdrag && P.style.display === 'flex') saveFloat(); }).observe(P);
+window.addEventListener('resize', () => { if (P.classList.contains('float')) { const r = P.getBoundingClientRect(); placeFloat(r.left, r.top, r.width, r.height); } });
 function evSegment() { const t = new Date(cur.eventTs).getTime(); let i = 0; cur.segs.forEach((s, k) => { if (sMs(k) <= t) i = k; }); return i; }
 function goEvent() {
   if (!cur.eventTs) return goto(0, 0);
@@ -595,7 +740,7 @@ function goEvent() {
 function playAll() { setPlaying(true); playDeck(A()); }
 function pauseAll() { decks.forEach(pauseDeck); setPlaying(false); }
 function setPlaying(p) { playing = p; bplay.textContent = p ? '❚❚ Pause' : '▶ Play'; }
-function closePlayer() { pauseAll(); decks.forEach(releaseDeck); P.style.display = 'none'; grid.classList.remove('solo'); $('#expDlg').style.display = 'none'; }
+function closePlayer() { pauseAll(); decks.forEach(releaseDeck); P.style.display = 'none'; markPlaying(null); $('#pimp').style.display = 'none'; grid.classList.remove('solo'); $('#expDlg').style.display = 'none'; }
 bplay.onclick = () => playing ? pauseAll() : playAll();
 $('#bback').onclick = () => seekWall(curWall() - 5000);
 $('#bfwd').onclick = () => seekWall(curWall() + 5000);

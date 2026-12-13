@@ -7,7 +7,7 @@ import json, os, re, secrets, shutil, string, subprocess, sys, threading, time, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
-PORT = 8765
+PORT = int(sys.argv[sys.argv.index('--port') + 1]) if '--port' in sys.argv else 8765
 FROZEN = getattr(sys, 'frozen', False)                # True when running as "Tesla Footage.exe"
 if FROZEN:
     LIBRARY = os.path.dirname(sys.executable)         # the exe sits in the library folder
