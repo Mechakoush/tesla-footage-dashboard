@@ -152,6 +152,58 @@
   .usbhead { padding: 10px 12px; border-bottom: 1px solid var(--line); background: #f6fbf6; font-size: 13px; }
   .usbhead .bar { margin-top: 5px; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 14px; display: none; z-index: 3000; }
+
+  /* ================= dark theme (matches the footage player) ================= */
+  :root { color-scheme: dark; --b: #5b8def; --bg: #0f1115; --panel: #161a20; --raised: #1e232b; --hover: #232933;
+          --line: #2a303a; --text: #e6e8eb; --muted: #8a93a3; --red: #ff5a4f; --sel: #1d2a42; }
+  html, body { color: var(--text); background: var(--bg); }
+  header { background: var(--panel); border-bottom-color: var(--line); }
+  .tab { color: var(--muted); }
+  .tab:hover { color: var(--text); background: var(--raised); }
+  .tab.on { background: var(--sel); color: #9dbcff; }
+  header .lib, .muted, .card .m, .uitem .w, .cnt, .empty { color: var(--muted); }
+  button { background: var(--raised); color: var(--text); border-color: #363d49; }
+  button:hover { background: var(--hover); }
+  button.pri { background: #3b6fd8; border-color: #3b6fd8; color: #fff; }
+  button.pri:hover { background: #4b7fe8; }
+  button.del { color: #ff8a80; border-color: #5a2a27; background: var(--raised); }
+  button.del:hover { background: #c4302b; color: #fff; border-color: #c4302b; }
+  button.ok { color: #7fd99a; border-color: #2c5a3a; background: #15281c; }
+  #libList, #usbSide { background: var(--panel); border-right-color: var(--line); }
+  .card, .filters, .uitem, .job, .usbhead { border-color: var(--line); }
+  .card:hover, .uitem:hover { background: var(--hover); }
+  .card.sel, .uitem.playing { background: var(--sel); }
+  .chip { background: var(--raised); color: #b8bfca; }
+  h3 { color: var(--muted); }
+  table.segs { background: var(--panel); }
+  table.segs th { background: var(--raised); color: var(--muted); }
+  table.segs th, table.segs td { border-bottom-color: var(--line); }
+  table.segs tr:hover td { background: var(--hover); }
+  table.segs tr.flag td { background: #2a1717; }
+  .ph { background: var(--raised); }
+  .box { background: var(--panel); border-color: var(--line); }
+  .box input[type=text], select, input[type=text] { background: var(--bg); color: var(--text); border: 1px solid #363d49; }
+  .bar { background: var(--raised); }
+  .dot { border-color: var(--panel); box-shadow: 0 0 0 1px #555; }
+  a { color: #8fb3ff; }
+  .usbhead { background: #131a16; }
+  #driveBar { background: #12261a; border-bottom-color: #224a30; color: var(--text); }
+  #driveBar.gone { background: #2a2111; border-color: #5a4720; }
+  .dlgbox, .dlgbox h3 { background: var(--panel); color: var(--text); }
+  .dlgbox { border: 1px solid var(--line); }
+  #toast { background: #2a303a; border: 1px solid #3a4150; }
+  #player.float { border: 1px solid #3a4352; box-shadow: 0 12px 44px rgba(0,0,0,.7); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #2f3540; border-radius: 5px; border: 2px solid var(--panel); }
+  ::-webkit-scrollbar-track { background: transparent; }
+  /* map: dark street map (inverted tiles keep every street and label) */
+  #usbMap { background: #0b0d10; }
+  #usbMap .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9) saturate(.6); }
+  .leaflet-bar a, .leaflet-bar a:hover { background: var(--raised); color: var(--text); border-bottom-color: var(--line); }
+  .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--raised); color: var(--text); }
+  .leaflet-container a.leaflet-popup-close-button { color: var(--muted); }
+  .leaflet-control-attribution { background: rgba(15,17,21,.7) !important; color: var(--muted); }
+  .leaflet-control-attribution a { color: #8fb3ff; }
 </style>
 </head>
 <body>
