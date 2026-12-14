@@ -125,14 +125,83 @@ def eject_drive(drive):
         return True
     if not re.fullmatch(r'[A-Z]:', drive or '') or f'{drive}\\TeslaCam' not in usb_roots():
         raise ValueError('Not a connected Tesla drive')
-    ps = f"(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{drive}').InvokeVerb('Eject')"
-    si = subprocess.STARTUPINFO(); si.dwFlags |= subprocess.STARTF_USESHOWWINDOW; si.wShowWindow = 0
-    subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
-                   timeout=30, creationflags=NO_WINDOW, startupinfo=si)
+    veto = _win_safely_remove(drive)
     for _ in range(20):
         if not os.path.isdir(f'{drive}\\TeslaCam'): return True
         time.sleep(0.5)
-    raise RuntimeError(f'Windows did not eject {drive}. Close anything using the drive (videos playing, Explorer windows) and try again.')
+    who = f' Windows says it is in use by: {veto}.' if veto else ''
+    raise RuntimeError(f'Windows did not eject {drive}.{who} Close anything using the drive (videos playing, Explorer windows) and try again.')
+
+
+def _win_safely_remove(drive):
+    """'Safely Remove Hardware' for the USB device holding drive (e.g. G:).
+    Works for USB sticks and for USB SSDs that Windows treats as fixed disks, which have no Explorer 'Eject' verb.
+    Returns what blocked the removal (process or device name), or None."""
+    from ctypes import wintypes as W
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    sa = ctypes.WinDLL('setupapi', use_last_error=True)
+    cm = ctypes.WinDLL('cfgmgr32')
+
+    class GUID(ctypes.Structure):
+        _fields_ = [('Data1', W.DWORD), ('Data2', W.WORD), ('Data3', W.WORD), ('Data4', ctypes.c_ubyte * 8)]
+    class SDN(ctypes.Structure):
+        _fields_ = [('DeviceType', W.DWORD), ('DeviceNumber', W.DWORD), ('PartitionNumber', W.DWORD)]
+    class IFDATA(ctypes.Structure):
+        _fields_ = [('cbSize', W.DWORD), ('Guid', GUID), ('Flags', W.DWORD), ('Reserved', ctypes.c_size_t)]
+    class DEVINFO(ctypes.Structure):
+        _fields_ = [('cbSize', W.DWORD), ('Guid', GUID), ('DevInst', W.DWORD), ('Reserved', ctypes.c_size_t)]
+
+    k32.CreateFileW.restype = W.HANDLE
+    k32.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD, W.DWORD, W.HANDLE]
+    k32.DeviceIoControl.argtypes = [W.HANDLE, W.DWORD, ctypes.c_void_p, W.DWORD, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD), ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [W.HANDLE]
+    sa.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+    sa.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(GUID), W.LPCWSTR, W.HWND, W.DWORD]
+    sa.SetupDiEnumDeviceInterfaces.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(GUID), W.DWORD, ctypes.POINTER(IFDATA)]
+    sa.SetupDiGetDeviceInterfaceDetailW.argtypes = [ctypes.c_void_p, ctypes.POINTER(IFDATA), ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD), ctypes.POINTER(DEVINFO)]
+    sa.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+
+    def device_number(path):
+        h = k32.CreateFileW(path, 0, 3, None, 3, 0, None)            # no access needed, share read/write
+        if h in (None, W.HANDLE(-1).value): return None
+        try:
+            sdn, got = SDN(), W.DWORD()
+            ok = k32.DeviceIoControl(h, 0x2D1080, None, 0, ctypes.byref(sdn), ctypes.sizeof(sdn), ctypes.byref(got), None)
+            return (sdn.DeviceType, sdn.DeviceNumber) if ok else None  # IOCTL_STORAGE_GET_DEVICE_NUMBER
+        finally: k32.CloseHandle(h)
+
+    target = device_number(rf'\\.\{drive}')
+    if not target: raise RuntimeError(f'Could not find the device for {drive}.')
+    disk = GUID(0x53F56307, 0xB6BF, 0x11D0, (ctypes.c_ubyte * 8)(0x94, 0xF2, 0x00, 0xA0, 0xC9, 0x1E, 0xFB, 0x8B))
+    devs = sa.SetupDiGetClassDevsW(ctypes.byref(disk), None, None, 0x12)  # DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+    devinst = None
+    try:
+        i = 0
+        while devinst is None:
+            ifd = IFDATA(); ifd.cbSize = ctypes.sizeof(IFDATA)
+            if not sa.SetupDiEnumDeviceInterfaces(devs, None, ctypes.byref(disk), i, ctypes.byref(ifd)): break
+            i += 1
+            need = W.DWORD()
+            sa.SetupDiGetDeviceInterfaceDetailW(devs, ctypes.byref(ifd), None, 0, ctypes.byref(need), None)
+            buf = ctypes.create_string_buffer(need.value)
+            ctypes.c_uint32.from_buffer(buf).value = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            info = DEVINFO(); info.cbSize = ctypes.sizeof(DEVINFO)
+            if not sa.SetupDiGetDeviceInterfaceDetailW(devs, ctypes.byref(ifd), buf, need, None, ctypes.byref(info)): continue
+            path = ctypes.wstring_at(ctypes.addressof(buf) + 4)
+            if device_number(path) == target: devinst = info.DevInst
+    finally: sa.SetupDiDestroyDeviceInfoList(devs)
+    if devinst is None: raise RuntimeError(f'Could not find the USB device for {drive}.')
+
+    parent = W.DWORD()
+    if cm.CM_Get_Parent(ctypes.byref(parent), devinst, 0): parent = W.DWORD(devinst)
+    name = ctypes.create_unicode_buffer(260)
+    for _ in range(3):
+        veto = ctypes.c_int(0)
+        name.value = ''
+        cr = cm.CM_Request_Device_EjectW(parent, ctypes.byref(veto), name, 260, 0)
+        if cr == 0 and veto.value == 0: return None
+        time.sleep(0.5)
+    return name.value or f'veto type {veto.value}'
 
 def allowed_read(p):
     p = norm(p)
