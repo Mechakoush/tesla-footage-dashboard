@@ -1,12 +1,24 @@
 # Tesla Footage Dashboard
 
-A local Windows and macOS app for reviewing Tesla dashcam and Sentry footage. You can:
+Review Tesla dashcam and Sentry clips, play four cameras in sync and save originals to a local library. This independent project is unaffiliated with Tesla, Inc.
 
-- browse an organized footage library;
-- watch all four cameras in sync, seamlessly across clips;
-- delete what you don't need;
-- export continuous videos;
-- import events from the Tesla USB drive or any folder (a NAS too), with an optional comment.
+## Download the beta
+
+| Your computer | Download | Start |
+|---|---|---|
+| Windows 10 or 11, x64 | [**Windows EXE**](https://github.com/Mechakoush/tesla-footage-dashboard/raw/8cdcb064ce9f429a8f061ebf8e0ac8b05403266e/Tesla-Footage-Windows-x64.exe) | Save the file on your PC and double-click it. |
+| Mac with Apple silicon, M series | [**Mac M-series ZIP**](https://github.com/Mechakoush/tesla-footage-dashboard/raw/8cdcb064ce9f429a8f061ebf8e0ac8b05403266e/Tesla-Footage-Mac-Apple-Silicon.zip) | Unzip, drag **Tesla Footage** to Applications and open it. |
+| Mac with Intel | [**Mac Intel ZIP**](https://github.com/Mechakoush/tesla-footage-dashboard/raw/8cdcb064ce9f429a8f061ebf8e0ac8b05403266e/Tesla-Footage-Mac-Intel.zip) | Unzip and drag the app to Applications. |
+
+[SHA-256 checksums](https://github.com/Mechakoush/tesla-footage-dashboard/blob/8cdcb064ce9f429a8f061ebf8e0ac8b05403266e/SHA256SUMS) · [Installation and troubleshooting](https://github.com/Mechakoush/tesla-footage-dashboard#run-on-windows)
+
+Mac requires macOS 12 or newer. Check **Apple menu → About This Mac** to identify your chip. The app includes Python. Install [FFmpeg](https://ffmpeg.org/download.html) separately for merged videos and exports.
+
+**Beta 1.0.2** is unsigned and the Mac apps are unnotarized. Your operating system may display a warning. Test with copies first. Native Windows, Mac and physical USB drive testing is pending.
+
+**Upgrading on Windows?** Earlier versions stored imports beside the EXE. The new default is `Videos\Tesla Footage` in your user folder. Existing files stay where they are. [Open an older library](https://github.com/Mechakoush/tesla-footage-dashboard#open-an-older-library).
+
+**Before removing footage** choose **Tesla USB → Check saved copy** or **Save & delete…**. Review the saved footage. Verified removal compares every original again and requires a separate physical drive. **Delete shown…** and direct USB deletion permanently discard selected footage without a backup check.
 
 The app serves footage on `127.0.0.1`. Playback and imports work offline. The optional street map requests tiles from Esri for the area you view.
 
@@ -40,15 +52,15 @@ The app serves footage on `127.0.0.1`. Playback and imports work offline. The op
 - **Several clips at once:**
   - In the event's clip table: tick boxes, click rows, or Shift-click a range. Then use **Delete selected**.
   - In the player: **⟦ Mark start** / **Mark end ⟧** (keys `I` / `O`), or Ctrl/Shift-click timeline bars. Then use **Delete selected** (or the `Delete` key).
-- **Tesla USB** lets you choose one drive. **Delete shown…** permanently discards the recordings shown for that date on the selected drive. The confirmation lists excluded hidden events. Imports and exports block deletion of files they are using.
+- **Tesla USB** lets you choose one drive. **Delete shown…** permanently discards the recordings shown for that date on the selected drive. The confirmation gives a count of excluded events. Imports and exports block deletion of files they are using.
 - Library deletions go to **Trash** on macOS or the **Recycle Bin** on Windows.
 - Files on the Tesla USB are deleted **permanently** after confirmation.
 
 ### Tesla USB
-- **Live detection:** a banner appears as soon as a Tesla drive with a top-level `TeslaCam` folder is plugged in. There's a ⏏ **Eject** button too.
+- **Live detection:** a banner appears as soon as a Tesla drive with a top-level `TeslaCam` folder is plugged in. Use **Eject** after all jobs finish. If Windows cannot confirm the device or refuses removal, use **Safely Remove Hardware** and wait for confirmation before unplugging.
 - **Map of every Saved/Sentry event,** read from each event's `event.json`. It has filters and a list grouped by day. The scroll position, map view and filters are kept when the list refreshes.
 - **Save to library** copies an event from the drive. **Save & delete…** saves it, then opens a byte-for-byte check. You can view the saved event or confirm deletion from the Tesla USB.
-- **Check saved copy** repeats verification for an existing import, including after a restart or a drive-letter change. If you imported a folder manually, use **Check an existing library copy** to select it. **Delete from Tesla USB…** compares the files again after confirmation. Missing or changed originals block verified deletion. The separate **Delete shown…** action skips verification. Verification shows progress and an estimated time remaining. Refresh clears the previous check result.
+- **Check saved copy** repeats verification for an existing import, including after a restart or a drive-letter change. If you imported a folder manually, use **Check an existing library copy** to select it. **Delete from Tesla USB…** compares the files again after confirmation. Missing or changed originals block verified deletion. The app must also confirm that the two copies are on separate physical drives. Use a local drive if a network or virtual volume cannot be identified. The separate **Delete shown…** action skips verification. Verification shows progress and an estimated time remaining. Refresh clears the previous check result.
 
 ### Import
 The dialog asks for:
@@ -77,30 +89,17 @@ Exports go to the event's own `Merged videos` folder.
 
 ```
 <Library>\                                  e.g. D:\Videos\Tesla Footage
-  Tesla Footage.exe                         double-click to start (built from this repo)
-  Open Tesla Dashboard.cmd                  starts the exe, or the Python source if there is no exe
   2026\
     2026-06 June\
       2026-06-17 2132 Honk - ON-401 E - cut me off\     <date time reason - place - comment>
         Original clips\                     clips from the car, untouched (+ event.json, thumb.png)
         Merged videos\                      "<event> - 4 cameras.mp4", "<event> - front.mp4", ...
         Notes.txt                           comment, event, import date, source
-  _dashboard\                               this repo
-    server.py                               the app (Python standard library; Pillow optional)
-    index.html                              the page
-    ui/                                     styles, player logic and bundled Leaflet 1.9.4
-    macos/ and build_mac.py                 Mac launcher and packaging
-    build_exe.py                            builds Tesla Footage.exe
-    bin\ffmpeg\...                          ffmpeg for merging/exports            (not in git)
-    .thumbs\                                photo thumbnail cache, safe to delete (not in git)
-    dashboard.log                           log when run as the exe             (not in git)
 ```
 
-- **On Windows**, the library is the folder that contains `_dashboard`, or the folder the exe is in. **On Mac**, it defaults to `~/Movies/Tesla Footage`. Set `TESLA_FOOTAGE_LIBRARY` to use another folder when launching from a terminal.
-- **Folder rules:**
-  - Folders starting with `_` or `.` are ignored.
-  - A 4-digit folder is a year, and `YYYY-MM ...` is a month.
-  - Any other folder is an event, so older flat folders still work.
+- Windows defaults to `%USERPROFILE%\Videos\Tesla Footage`. Mac defaults to `~/Movies/Tesla Footage`. The `TESLA_FOOTAGE_LIBRARY` environment variable overrides either default.
+- Year and month folders group events. The library recognizes Tesla clip names, merged exports and folders marked by an import. New imports include a small `.tesla-footage-event` marker.
+- Folders beginning with a dot or underscore are ignored. Select individual files if a mixed folder has no **Delete event** button.
 - **Clips** are recognised by Tesla's naming (`YYYY-MM-DD_HH-MM-SS-front.mp4`, and so on). Merged videos by `<name> - 4 cameras|front|back|left_repeater|right_repeater.mp4`.
 
 ---
@@ -115,13 +114,26 @@ For merged videos and exports, install FFmpeg with `brew install ffmpeg`, then r
 
 ## Run on Windows
 
-Double-click **Tesla Footage.exe**. It opens in its own app window (Chrome or Edge in app mode). Launching it again while it's running just opens another window.
+Double-click **Tesla-Footage-Windows-x64.exe**. Keep it in a writable folder on your PC. The app stores its log, thumbnails and session file under `_dashboard` beside the EXE. It opens in its own app window (Chrome or Edge in app mode). Launching it again while it's running just opens another window.
 
 - **Quitting:** it quits by itself about 2 minutes after the last window is closed, unless an import or export is still running.
 - **Updates:** a newer build started while an older one is running asks the old one to quit and takes over. Open windows reload onto the new version within a few seconds, unless a video is playing.
 - **No console windows:** background work (eject, delete, ffmpeg) never pops one up.
 
-From source (Python 3.9+):
+### Open an older library
+
+Close the app and allow about two minutes for it to exit. If your earlier imports are beside the EXE, create a Windows shortcut to the new EXE, open **Properties** and append ` --use-existing-library` after the closing quote in **Target**. Use that shortcut to start the app. Only use this setting in a dedicated footage folder.
+
+For other library locations, launch from PowerShell with your actual folder path.
+
+```powershell
+$env:TESLA_FOOTAGE_LIBRARY = 'D:\Videos\Tesla Footage'
+.\Tesla-Footage-Windows-x64.exe
+```
+
+If an older event has no Tesla clip names, use **Import a folder** to copy that event into the new library. The app leaves the old folder in place.
+
+### Run from source (Python 3.9+)
 
 ```
 python server.py                  # opens the app window
@@ -171,7 +183,7 @@ This writes `Tesla Footage.exe` into the library folder. Rebuild after changing 
 
 ## Safety
 
-- **API token:** the API needs a per-run token embedded in the page, so other websites can't call it.
+- **API token** — Requests that change data require a per-run token. The server listens on the local loopback interface.
 - **Reading:** files can only be read from the library, Tesla USB drives with a top-level `TeslaCam` folder and folders you chose to import.
 - **Deleting:** only inside the library or on a Tesla USB. Never the dashboard itself or a drive root. Local deletes use Trash or the Windows Recycle Bin.
 - **Writing:** imports and exports are only written inside the library.
@@ -183,3 +195,8 @@ This writes `Tesla Footage.exe` into the library folder. Rebuild after changing 
 - **"Port in use":** another copy is running. The new launch takes over automatically. If it can't, see `dashboard.log`.
 - **Merging/export does nothing:** check that ffmpeg is in `_dashboard\bin\ffmpeg` or on PATH.
 - **Photos show wrong or stale:** delete `_dashboard\.thumbs`. It's rebuilt as needed.
+
+
+## License
+
+[MIT](LICENSE) for this project. Bundled software keeps its own license, including [Leaflet](ui/leaflet/LICENSE), Python and Pillow. Windows builds also include PyInstaller runtime notices. FFmpeg is installed separately.
