@@ -196,8 +196,7 @@
   body { font-size: 14px; -webkit-font-smoothing: antialiased; }
   header { height: 56px; gap: 22px; padding: 0 20px; }
   header h1 { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 650; letter-spacing: .01em; }
-  header h1 .logo { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(140deg, #e5483f, #b8231d);
-                    display: grid; place-items: center; box-shadow: 0 2px 8px rgba(214,40,40,.35); font-size: 14px; }
+  header h1 .logo { width: 26px; height: 26px; }
   .tabs { background: var(--bg); padding: 4px; border-radius: 10px; border: 1px solid var(--line); }
   .tab { padding: 6px 14px; border-radius: 7px; font-size: 13px; font-weight: 550; transition: background .15s, color .15s; }
   .tab.on { background: var(--raised); color: #fff; box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 1px 3px rgba(0,0,0,.4); }

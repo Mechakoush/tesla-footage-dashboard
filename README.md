@@ -140,6 +140,10 @@ python server.py --auto-exit      # quit when no window is open, like the exe
 
 ---
 
+## App icon
+
+The header and browser tab use `ui/road.svg`. After changing it, run `python3 build_icons.py` with Inkscape on your PATH to regenerate the Windows ICO and Mac ICNS files. Both files are included in the repo so normal builds need no icon tools.
+
 ## Build the Mac app
 
 Use Python 3.12+ for packaging. On macOS, install the Xcode Command Line Tools and run `python3 build_mac.py`. On Linux, install `ziglang==0.13.0` in a build virtual environment and run the same command with that interpreter. The builder downloads SHA-256-pinned Apple silicon and Intel CPython runtimes, compiles each Finder launcher, and writes both archives to `.build/mac/`. Use `--arch aarch64` or `--arch x86_64` for a single build.

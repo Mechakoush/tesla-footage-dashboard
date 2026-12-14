@@ -55,7 +55,7 @@ def package(arch, cache, output):
         info = dict(CFBundleIconFile='TeslaFootage.icns', CFBundleName='Tesla Footage', CFBundleDisplayName='Tesla Footage',
                     CFBundleIdentifier='com.mechakoush.tesla-footage-dashboard',
                     CFBundleExecutable=binary.name, CFBundlePackageType='APPL',
-                    CFBundleVersion='1', CFBundleShortVersionString='1.0',
+                    CFBundleVersion='2', CFBundleShortVersionString='1.0.1',
                     LSMinimumSystemVersion='12.0', LSUIElement=True,
                     NSRemovableVolumesUsageDescription='Read dashcam events from your connected Tesla drive.')
         (contents / 'Info.plist').write_bytes(plistlib.dumps(info))

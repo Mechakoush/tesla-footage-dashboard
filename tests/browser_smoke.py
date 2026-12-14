@@ -47,6 +47,8 @@ def exercise(directory):
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.route('https://**', lambda route: route.abort())
             page.goto(url)
+            assert page.locator('header img.logo').evaluate('img => img.naturalWidth > 0')
+            expect(page.locator('link[rel="icon"]')).to_have_attribute('href', '/ui/road.svg')
             expect(page.get_by_role('heading', name='Your library is empty')).to_be_visible()
             for width in (390, 760, 1024, 1280):
                 page.set_viewport_size({'width': width, 'height': 800})
