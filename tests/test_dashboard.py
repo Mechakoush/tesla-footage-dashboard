@@ -48,6 +48,9 @@ class DashboardTests(unittest.TestCase):
         src = self.root / 'Empty'
         src.mkdir()
         job = server.start_import(str(src), 'Empty')
+        deadline = time.monotonic() + 3
+        while job['state'] in server.ACTIVE and time.monotonic() < deadline: time.sleep(.01)
+        self.assertEqual(job['state'], 'done')
         self.assertTrue(Path(job['dest']).is_dir())
 
     def test_range_requests_used_by_video_players(self):
@@ -110,7 +113,8 @@ class DashboardTests(unittest.TestCase):
             with self.assertRaises(ValueError): check(True)
             (saved / 'new.mp4').touch()
             (src / '.DS_Store').touch()
-            self.assertTrue(check(True)['deleted'])
+            with patch.object(server.storage, 'physical_disks', side_effect=[{1}, {2}]):
+                self.assertTrue(check(True)['deleted'])
             self.assertEqual([p.name for p in src.iterdir()], ['.DS_Store'])
             self.assertEqual((saved / 'rear.mp4').read_bytes(), b'rear')
             with self.assertRaises(ValueError): server.verify_usb_import(str(usb), str(saved.parent), True)

@@ -164,7 +164,7 @@ async function showLib(summary, restore = false) {
       ${ev.segments.length ? '<button class="pri" id="dPlay">Play all clips</button>' : ''}
       <button id="dOpen">Open folder</button>
       <span style="flex:1"></span>
-      <button class="del" id="dDel">Delete event</button>
+      ${ev.canDeleteEvent ? '<button class="del" id="dDel">Delete event</button>' : '<span class="muted">Mixed folder · delete individual files only</span>'}
     </div>
     ${ev.segments.length ? `<h3>Recorded clips</h3>
     <div class="selbar" id="segSel"><span id="segSelTxt"></span><span class="sp"></span><button id="segSelClear">Clear</button><button class="del" id="segSelDel">🗑 Delete selected</button></div>
@@ -184,7 +184,7 @@ async function showLib(summary, restore = false) {
     ${ev.others.length ? `<h3>Other files</h3><ul class="files">${ev.others.map((o, i) => `<li>${esc(o.name)} <span class="muted">${MB(o.size)}</span> <button class="del" data-doth="${i}" style="padding:1px 6px">🗑</button></li>`).join('')}</ul>` : ''}`;
   const P = $('#dPlay'); if (P) P.onclick = () => openPlayer(libToPlayer(ev), 0, 0, false);
   $('#dOpen').onclick = () => api('/api/reveal', { path: ev.path });
-  $('#dDel').onclick = async () => { if (await del([ev.path], `the whole event "${ev.name}" (${MB(ev.size)})`)) loadLib(); };
+  if ($('#dDel')) $('#dDel').onclick = async () => { if (await del([ev.path], `the whole event "${ev.name}" (${MB(ev.size)})`)) loadLib(); };
   D.querySelectorAll('[data-play]').forEach(b => b.onclick = () => openPlayer(libToPlayer(ev), +b.dataset.play, 0, true));
   D.querySelectorAll('[data-dseg]').forEach(b => b.onclick = async () => { const s = ev.segments[+b.dataset.dseg]; if (await del(Object.values(s.cams), `the ${fmtT(segDate(s.start))} clip`)) loadLib(ev.path); });
   // ---- multi-select: tick boxes, Shift-click for a range, then delete them together
@@ -618,9 +618,10 @@ async function checkSaved(remove) {
       verifyDialog.close(); usbLoaded = false; await loadUsb();
       toast(`Deleted ${plural(r.files, 'verified file')} from the Tesla USB. Your library copy is saved.`, 6500);
     } else {
-      copyChecks.set(src, { dest, label: 'Verified' });
+      copyChecks.set(src, { dest, label: r.warning ? 'Files match · USB kept' : 'Verified' });
       status.textContent = `Verified · ${plural(r.files, 'file')} match · ${MB(r.bytes)}`;
-      $('#verifyDelete').disabled = false;
+      if (r.warning) status.textContent += ' · ' + r.warning;
+      $('#verifyDelete').disabled = !!r.warning;
     }
   } catch (error) {
     if (serial === reviewSerial) {

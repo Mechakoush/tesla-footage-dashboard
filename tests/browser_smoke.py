@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def exercise(directory):
     library = directory / 'Library'
+    personal = library / 'Unrelated documents'
+    personal.mkdir(parents=True)
+    (personal / 'receipt.txt').write_text('keep')
     source = directory / 'Lakeshore drive'
     source.mkdir()
     source_files = {}

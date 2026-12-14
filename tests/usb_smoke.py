@@ -59,6 +59,14 @@ def smoke(root):
             pg.locator('.tab[data-v=vUsb]').click()
             pg.get_by_role('button', name='Check saved copy').click()
             expect(pg.locator('#verifyStatus')).to_contain_text('Verified · 2 files')
+            pg.route('**/api/verify-import', lambda route: route.fulfill(json={
+                'warning': 'Both copies are on the same drive.', 'files': 2, 'bytes': 30}))
+            pg.locator('#verifyCheck').click()
+            expect(pg.locator('#verifyStatus')).to_contain_text('same drive')
+            expect(pg.locator('#verifyDelete')).to_be_disabled()
+            pg.unroute('**/api/verify-import')
+            pg.locator('#verifyCheck').click()
+            expect(pg.locator('#verifyDelete')).to_be_enabled()
             saved.write_bytes(b'X' * len(saved.read_bytes()))
             pg.on('dialog', lambda dialog: dialog.accept())
             pg.locator('#verifyDelete').click()
@@ -79,6 +87,8 @@ if __name__ == '__main__' and '--serve-fixture' in sys.argv:
     import server
     from http.server import ThreadingHTTPServer
     server.usb_roots = lambda: [sys.argv[-1]]
+    # Only this disposable fixture simulates separate physical drives.
+    server.storage.physical_disks = lambda path: {1} if Path(path).is_relative_to(sys.argv[-1]) else {2}
     http = ThreadingHTTPServer(('127.0.0.1', 0), server.H)
     print(http.server_port, flush=True)
     http.serve_forever()

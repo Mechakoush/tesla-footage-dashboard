@@ -1,10 +1,14 @@
 """Tesla Footage Dashboard - a small local server.
 
 Run:  python server.py        then open http://127.0.0.1:8765
-Only listens on this PC (127.0.0.1). Library folder = the folder above this one.
+Only listens on this PC (127.0.0.1). Uses a dedicated footage library by default.
 """
 import hashlib, json, os, re, secrets, shutil, string, subprocess, sys, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor
+# The bundled Mac interpreter uses -I and excludes the script directory.
+if sys.platform == 'darwin' and sys.flags.isolated:
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import storage
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -25,12 +29,11 @@ RES = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 if MAC:
     HERE = os.path.expanduser('~/Library/Application Support/Tesla Footage')
     LIBRARY = os.path.expanduser('~/Movies/Tesla Footage')
-elif FROZEN:
-    LIBRARY = os.path.dirname(sys.executable)
-    HERE = os.path.join(LIBRARY, '_dashboard')
 else:
-    HERE = RES
-    LIBRARY = os.path.dirname(HERE)
+    HERE = os.path.join(os.path.dirname(sys.executable), '_dashboard') if FROZEN else RES
+    LIBRARY = os.path.expanduser('~/Videos/Tesla Footage')
+    if '--use-existing-library' in sys.argv:
+        LIBRARY = os.path.dirname(HERE)
 LIBRARY = os.path.abspath(os.path.expanduser(os.environ.get('TESLA_FOOTAGE_LIBRARY') or LIBRARY))
 if __name__ == '__main__':
     os.makedirs(LIBRARY, exist_ok=True)
@@ -47,7 +50,7 @@ def _version():
     except OSError: pass
     import hashlib
     h = hashlib.sha1()
-    for n in ('server.py', 'index.html', 'ui/dashboard.js', 'ui/dashboard.css'):
+    for n in ('server.py', 'storage.py', 'index.html', 'ui/dashboard.js', 'ui/dashboard.css'):
         try:
             with open(os.path.join(RES, n), 'rb') as f: h.update(f.read())
         except OSError: pass
@@ -125,18 +128,30 @@ def eject_drive(drive):
         return True
     if not re.fullmatch(r'[A-Z]:', drive or '') or f'{drive}\\TeslaCam' not in usb_roots():
         raise ValueError('Not a connected Tesla drive')
-    veto = _win_safely_remove(drive)
+    if drive.casefold() == os.environ.get('SystemDrive', 'C:').casefold():
+        raise ValueError('Cannot eject the system drive.')
+    try:
+        number, bus = storage.windows_disk(drive + os.sep)
+    except (ValueError, OSError) as ex:
+        raise RuntimeError('Cannot identify this disk. Use Safely Remove Hardware in Windows.') from ex
+    if bus != 7:  # BusTypeUsb
+        raise ValueError('Only a confirmed USB disk can be ejected here.')
+    veto = _win_safely_remove(drive, number)
+    if veto:
+        raise RuntimeError(f'Windows refused to eject {drive} ({veto}). Close files on the drive and try again.')
     for _ in range(20):
-        if not os.path.isdir(f'{drive}\\TeslaCam'): return True
+        if _win_letter_removed(drive): return True
         time.sleep(0.5)
-    who = f' Windows says it is in use by: {veto}.' if veto else ''
-    raise RuntimeError(f'Windows did not eject {drive}.{who} Close anything using the drive (videos playing, Explorer windows) and try again.')
+    raise RuntimeError(f'Cannot confirm removal of {drive}. Check Safely Remove Hardware in Windows.')
 
 
-def _win_safely_remove(drive):
-    """'Safely Remove Hardware' for the USB device holding drive (e.g. G:).
-    Works for USB sticks and for USB SSDs that Windows treats as fixed disks, which have no Explorer 'Eject' verb.
-    Returns what blocked the removal (process or device name), or None."""
+def _win_letter_removed(drive):
+    mask = ctypes.windll.kernel32.GetLogicalDrives()
+    return bool(mask) and not (mask & (1 << (ord(drive[0]) - ord('A'))))
+
+
+def _win_safely_remove(drive, number):
+    """Request removal only from the confirmed USB storage device for this disk."""
     from ctypes import wintypes as W
     k32 = ctypes.WinDLL('kernel32', use_last_error=True)
     sa = ctypes.WinDLL('setupapi', use_last_error=True)
@@ -171,9 +186,10 @@ def _win_safely_remove(drive):
         finally: k32.CloseHandle(h)
 
     target = device_number(rf'\\.\{drive}')
-    if not target: raise RuntimeError(f'Could not find the device for {drive}.')
+    if target != (7, number): raise RuntimeError(f'Cannot confirm the disk for {drive}.')
     disk = GUID(0x53F56307, 0xB6BF, 0x11D0, (ctypes.c_ubyte * 8)(0x94, 0xF2, 0x00, 0xA0, 0xC9, 0x1E, 0xFB, 0x8B))
     devs = sa.SetupDiGetClassDevsW(ctypes.byref(disk), None, None, 0x12)  # DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+    if devs in (None, W.HANDLE(-1).value): raise ctypes.WinError()
     devinst = None
     try:
         i = 0
@@ -183,6 +199,7 @@ def _win_safely_remove(drive):
             i += 1
             need = W.DWORD()
             sa.SetupDiGetDeviceInterfaceDetailW(devs, ctypes.byref(ifd), None, 0, ctypes.byref(need), None)
+            if need.value < 8: continue
             buf = ctypes.create_string_buffer(need.value)
             ctypes.c_uint32.from_buffer(buf).value = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
             info = DEVINFO(); info.cbSize = ctypes.sizeof(DEVINFO)
@@ -192,16 +209,30 @@ def _win_safely_remove(drive):
     finally: sa.SetupDiDestroyDeviceInfoList(devs)
     if devinst is None: raise RuntimeError(f'Could not find the USB device for {drive}.')
 
-    parent = W.DWORD()
-    if cm.CM_Get_Parent(ctypes.byref(parent), devinst, 0): parent = W.DWORD(devinst)
+    # Walk only as far as a USB storage device. Never request removal of a hub or controller.
+    node = W.DWORD(devinst)
     name = ctypes.create_unicode_buffer(260)
-    for _ in range(3):
-        veto = ctypes.c_int(0)
-        name.value = ''
-        cr = cm.CM_Request_Device_EjectW(parent, ctypes.byref(veto), name, 260, 0)
-        if cr == 0 and veto.value == 0: return None
-        time.sleep(0.5)
-    return name.value or f'veto type {veto.value}'
+    for _ in range(6):
+        if cm.CM_Get_Device_IDW(node, name, len(name), 0): break
+        instance = name.value.upper()
+        if instance.startswith('USB\\'):
+            if not instance.startswith('USB\\VID_'): break
+            service = ctypes.create_unicode_buffer(128)
+            length = W.DWORD(ctypes.sizeof(service))
+            if cm.CM_Get_DevNode_Registry_PropertyW(node, 5, None, service, ctypes.byref(length), 0): break
+            if service.value.upper() not in ('USBSTOR', 'UASPSTOR'): break
+            if storage.windows_disk(drive + os.sep) != (number, 7):
+                raise RuntimeError('The selected disk changed. Refresh the drive list.')
+            veto = ctypes.c_int()
+            name.value = ''
+            cr = cm.CM_Request_Device_EjectW(node, ctypes.byref(veto), name, len(name), 0)
+            if cr == 0 and veto.value == 0: return None
+            return name.value or f'Windows code {cr}, veto {veto.value}'
+        parent = W.DWORD()
+        if cm.CM_Get_Parent(ctypes.byref(parent), node, 0): break
+        node = parent
+    raise RuntimeError('Cannot confirm the USB storage device. Use Safely Remove Hardware in Windows.')
+
 
 def allowed_read(p):
     p = norm(p)
@@ -278,7 +309,7 @@ def scan_event_folder(path, name=None, summary=False):
     for root, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if not d.startswith('.')]
         for f in files:
-            if f.lower() in SKIP or f.startswith('._'): continue
+            if f == MARKER or f.lower() in SKIP or f.startswith('._'): continue
             full = os.path.join(root, f)
             try: sz = os.path.getsize(full)
             except OSError: continue
@@ -339,6 +370,81 @@ def scan_event_folder(path, name=None, summary=False):
 
 YEAR_RE, MONTH_RE = re.compile(r'^\d{4}$'), re.compile(r'^\d{4}-\d{2}( .*)?$')
 
+MARKER = '.tesla-footage-event'
+MERGE_RE = re.compile(r'.+ - (?:4 cameras|front|back|left_repeater|right_repeater|left_pillar|right_pillar)\.mp4$', re.I)
+
+
+def event_root(path):
+    """Keep year and month containers out of event actions."""
+    base, path = norm(LIBRARY), norm(path)
+    if not path.startswith(base + os.sep): return None
+    parts = os.path.relpath(path, base).split(os.sep)
+    index = 1 if YEAR_RE.fullmatch(parts[0]) else 0
+    if index and len(parts) > 1 and MONTH_RE.fullmatch(parts[1]): index += 1
+    if index >= len(parts) or parts[index].startswith(('_', '.')): return None
+    return os.path.join(base, *parts[:index + 1])
+
+
+def recognized_event(path):
+    """Only inspect a potential event's immediate files and its two standard folders."""
+    try:
+        for folder in (path, os.path.join(path, ORIGINALS), os.path.join(path, MERGED)):
+            if not os.path.isdir(folder) or norm(folder) != os.path.normcase(os.path.abspath(folder)): continue
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    if (CLIP_RE.fullmatch(item.name) or MERGE_RE.fullmatch(item.name)
+                            or (folder == path and item.name == MARKER)):
+                        if item.is_file(follow_symlinks=False): return True
+    except OSError:
+        return False
+    return False
+
+
+def can_delete_event(path):
+    """Legacy folders may contain personal files alongside clips. Leave mixed folders intact."""
+    if event_root(path) != norm(path) or not recognized_event(path): return False
+    try:
+        for subfolder in (ORIGINALS, MERGED):
+            folder = os.path.join(path, subfolder)
+            if not os.path.isdir(folder): continue
+            if norm(folder) != os.path.normcase(os.path.abspath(folder)): return False
+            with os.scandir(folder) as files:
+                for item in files:
+                    if item.name == EXPORT_WORK and subfolder == MERGED and not item.is_symlink():
+                        if os.path.isdir(item.path) and not os.listdir(item.path): continue
+                    if not item.is_file(follow_symlinks=False): return False
+                    if not (CLIP_RE.fullmatch(item.name) or MERGE_RE.fullmatch(item.name)
+                            or item.name.lower() in SKIP | {'event.json', 'thumb.png'}): return False
+        with os.scandir(path) as entries:
+            for item in entries:
+                if item.is_symlink(): return False
+                if item.is_dir():
+                    if item.name not in (ORIGINALS, MERGED): return False
+                    if norm(item.path) != os.path.normcase(os.path.abspath(item.path)): return False
+                elif not (CLIP_RE.fullmatch(item.name) or MERGE_RE.fullmatch(item.name)
+                          or item.name.lower() in SKIP | {'event.json', 'thumb.png', 'notes.txt', MARKER}):
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def check_library_selection(paths):
+    checked = set()
+    for path in paths:
+        root = event_root(path)
+        if not root or norm(path) != os.path.normcase(os.path.abspath(path)):
+            raise ValueError('Select footage inside a library event.')
+        if root not in checked:
+            if not recognized_event(root): raise ValueError('Unrecognized library event. Nothing was deleted.')
+            checked.add(root)
+        if os.path.isdir(path):
+            if not can_delete_event(path):
+                raise ValueError('This folder may contain unrelated files. Select individual clips instead.')
+        elif not os.path.isfile(path) or os.path.basename(path) == MARKER:
+            raise ValueError('Select a file inside a library event.')
+
+
 def scan_library(summary=False):
     """Events at the top of the library, or organized as Library\\YYYY\\YYYY-MM Month\\<event>."""
     out = []
@@ -349,7 +455,9 @@ def scan_library(summary=False):
             if depth == 0 and YEAR_RE.match(n): walk(p, 1)
             elif depth == 1 and MONTH_RE.match(n): walk(p, 2)
             else:
+                if not recognized_event(p): continue
                 ev = scan_event_folder(p, summary=summary)
+                if not summary: ev['canDeleteEvent'] = can_delete_event(p)
                 ev['organized'] = depth > 0
                 out.append(ev)
     walk(LIBRARY, 0)
@@ -446,6 +554,7 @@ def delete_paths(paths, drive_root=None):
             if any(not norm(p).startswith(root + os.sep) for p in paths):
                 raise ValueError('The selection spans multiple locations.')
         require_idle(paths)
+        if not sources: check_library_selection(paths)
         recycle(paths)
         return {'ok': True, 'deleted': len(paths), 'permanent': bool(sources)}
 
@@ -524,7 +633,12 @@ def verify_usb_import(src, dest, delete=False, progress=None):
 
     if files != usb_inventory(src) or any(checked_file(os.path.join(saved, n)) != sig for n, sig in copies.items()):
         raise ValueError('Files changed during verification. Check the event again.')
+    warning = storage.backup_warning(src, saved)
+    source_dev, saved_dev = os.stat(src).st_dev, os.stat(saved).st_dev
+    if any(files[n][0] != source_dev or copies[n][0] != saved_dev for n in files):
+        warning = 'The saved files span multiple volumes. USB deletion is disabled.'
     if delete:
+        if warning: raise ValueError(warning)
         if not is_usb(src): raise ValueError('The Tesla drive was disconnected.')
         for name, info in files.items():
             source = os.path.join(src, name)
@@ -542,20 +656,22 @@ def verify_usb_import(src, dest, delete=False, progress=None):
             if folder == src and kind == 'recentclips': continue
             try: os.rmdir(folder)
             except OSError: pass
-    return {'files': len(files), 'bytes': sum(sig[2] for sig in files.values()), 'dest': dest, 'deleted': delete}
+    return {'files': len(files), 'bytes': sum(sig[2] for sig in files.values()), 'dest': dest, 'deleted': delete, 'warning': warning}
 
 
 def start_import(src, name, date=None, comment='', separate=False, grid=False, organized=False):
     if not os.path.isdir(src): raise ValueError(f'Folder not found: {src}')
     comment = re.sub(r'\s+', ' ', comment or '').strip()
     base = organized_dir(date) if organized else LIBRARY
-    dest = os.path.join(base, safe_name(name + (f' - {comment}' if comment else '')))
+    label = safe_name(name + (f' - {comment}' if comment else ''))
+    if label.startswith(('_', '.')) or YEAR_RE.fullmatch(label): label = 'Event ' + label
+    dest = os.path.join(base, label)
     if norm(dest) == norm(src) or norm(dest).startswith(norm(src) + os.sep):
         raise ValueError('Choose a source folder outside the import destination.')
     with LOCK:
         # Claim the destination before starting the worker, including the originals in an export-only event.
         reuse = organized and os.path.isdir(dest) and not os.path.lexists(os.path.join(dest, ORIGINALS)) and all(
-            n in (MERGED, NOTES) and not os.path.islink(os.path.join(dest, n)) for n in os.listdir(dest))
+            n in (MERGED, NOTES, MARKER) and not os.path.islink(os.path.join(dest, n)) for n in os.listdir(dest))
         if not reuse:
             suffix, first = 2, dest
             while os.path.lexists(dest):
@@ -575,6 +691,10 @@ def start_import(src, name, date=None, comment='', separate=False, grid=False, o
             with open(os.path.join(dest, NOTES), 'w', encoding='utf-8') as f:
                 f.write(f'Comment: {comment}\n' if comment else 'Comment:\n')
                 f.write(f'Event: {name}\nImported: {time.strftime("%Y-%m-%d %H:%M")}\nFrom: {src}\n')
+        # Recognize manually imported footage even when the files have non-Tesla names.
+        marker = os.path.join(dest, MARKER)
+        if not os.path.lexists(marker):
+            with open(marker, 'x', encoding='utf-8') as f: f.write('Tesla Footage v1\n')
         if separate or grid:                              # make the merged videos from the copied clips
             segs = [{'start': s['start'], 'cams': s['cams']} for s in scan_event_folder(dest)['segments']]
             if segs:
@@ -895,9 +1015,9 @@ class H(BaseHTTPRequestHandler):
                 self.send_json({'library': LIBRARY, 'events': scan_library(summary=q.get('summary') == ['1'])})
             elif u.path == '/api/event':
                 path = q.get('p', [''])[0]
-                if not norm(path).startswith(norm(LIBRARY) + os.sep) or not os.path.isdir(path):
+                if event_root(path) != norm(path) or not recognized_event(path):
                     return self.send_json({'error': 'Event unavailable. Refresh the library.'}, 404)
-                self.send_json(scan_event_folder(path))
+                self.send_json(dict(scan_event_folder(path), canDeleteEvent=can_delete_event(path)))
             elif u.path == '/api/verification':
                 state = VERIFICATIONS.get(q.get('id', [''])[0], {}).copy()
                 if state:
@@ -991,7 +1111,9 @@ class H(BaseHTTPRequestHandler):
             elif u == '/api/eject':
                 drive = body['drive']
                 with LOCK:
-                    require_idle([os.path.join(drive + os.sep, 'TeslaCam')])
+                    # Eject can also unmount sibling volumes of the same physical drive.
+                    if any(job['state'] in ACTIVE for job in list(JOBS.values())):
+                        raise ValueError('Wait for imports and exports to finish before ejecting.')
                     self.send_json({'ok': eject_drive(drive)})
             elif u == '/api/export':
                 out_dir = body.get('outDir') or os.path.join(LIBRARY, 'Exports')

@@ -40,7 +40,7 @@ def package(arch, cache, output):
         resources.mkdir(parents=True)
         with tarfile.open(runtime) as archive:
             archive.extractall(resources, filter='data')
-        for name in ('index.html', 'server.py'):
+        for name in ('index.html', 'server.py', 'storage.py', 'LICENSE'):
             shutil.copyfile(ROOT / name, resources / name)
         shutil.copytree(ROOT / 'ui', resources / 'ui')
         binary = contents / 'MacOS' / 'TeslaFootage'
@@ -55,7 +55,7 @@ def package(arch, cache, output):
         info = dict(CFBundleIconFile='TeslaFootage.icns', CFBundleName='Tesla Footage', CFBundleDisplayName='Tesla Footage',
                     CFBundleIdentifier='com.mechakoush.tesla-footage-dashboard',
                     CFBundleExecutable=binary.name, CFBundlePackageType='APPL',
-                    CFBundleVersion='2', CFBundleShortVersionString='1.0.1',
+                    CFBundleVersion='3', CFBundleShortVersionString='1.0.2',
                     LSMinimumSystemVersion='12.0', LSUIElement=True,
                     NSRemovableVolumesUsageDescription='Read dashcam events from your connected Tesla drive.')
         (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
