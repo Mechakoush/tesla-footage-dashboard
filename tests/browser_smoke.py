@@ -58,9 +58,25 @@ def exercise(directory):
             event = dict(kind='SavedClips', name='Event', path=volume + '/SavedClips/Event',
                          meta={'reason': 'user_interaction_honk'}, segments=[], first=None,
                          mtime=1781731920, size=0)
-            page.route('**/api/usb', lambda route: route.fulfill(json={'roots': [volume], 'events': [event]}))
+            other = '/Volumes/Other/TeslaCam'
+            event.update(first='2026-06-17_12-00-00', root=volume)
+            hidden = dict(event, path=volume + '/SentryClips/Hidden', meta={'reason':'sentry_aware_object_detection'})
+            second = dict(event, root=other, path=other + '/SavedClips/Second')
+            page.route('**/api/usb', lambda route: route.fulfill(json={
+                'roots': [volume, other], 'events': [event, hidden, second]}))
             page.locator('#refresh').click()
             expect(page.locator('.uitem')).to_contain_text('Honk')
+            requests = []
+            def intercept_delete(route):
+                requests.append(route.request.post_data_json)
+                route.fulfill(json={'ok': True})
+            page.route('**/api/delete', intercept_delete)
+            page.once('dialog', lambda dialog: dialog.accept())
+            with page.expect_response('**/api/delete'):
+                page.locator('[data-delday]').click()
+            assert requests == [{'paths': [event['path']], 'root': volume}]
+            page.locator('#selectedDrive').select_option(other)
+            expect(page.locator('.uitem')).to_have_attribute('data-upath', second['path'])
             page.locator('.uitem [data-uimp]').click()
             expect(page.locator('#impPath')).to_contain_text(str(library) + os.sep)
             page.locator('#impDlgCancel').click()
@@ -70,9 +86,14 @@ def exercise(directory):
             page.get_by_label('Folder to import').fill(str(source))
             page.get_by_label('Name in library').fill('Lakeshore drive')
             page.get_by_role('button', name='Import folder').click()
+            page.locator('.tab[data-v=vActivity]').click()
             expect(page.locator('#jobs')).to_contain_text('Done', timeout=15000)
             page.locator('.tab[data-v=vLib]').click()
             expect(page.locator('#libDetail h2')).to_have_text('Lakeshore drive')
+            page.locator('#librarySearch').fill('unmatched')
+            expect(page.locator('.card')).to_have_count(0)
+            page.locator('#librarySearch').fill('honk')
+            expect(page.locator('.card')).to_have_count(1)
             page.get_by_label('Select clip 1').check()
             expect(page.locator('#segSel')).to_contain_text('1 clip')
             page.locator('#segSelClear').click()

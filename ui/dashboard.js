@@ -42,9 +42,9 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => { x.classList.toggle('on', x === t); if (x === t) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current'); });
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === t.dataset.v));
   if (t.dataset.v === 'vUsb') { loadUsb(); setTimeout(() => usbMap && usbMap.invalidateSize(), 50); }
-  if (t.dataset.v === 'vImport') pollJobs();
+  if (t.dataset.v === 'vActivity') pollJobs();
 });
-$('#refresh').onclick = () => { loadLib(selLib?.path); usbLoaded = false; if ($('#vUsb').classList.contains('on')) loadUsb(); };
+$('#refresh').onclick = () => { copyChecks.clear(); loadLib(selLib?.path); usbLoaded = false; if ($('#vUsb').classList.contains('on')) loadUsb(); };
 
 // ---------------------------------------------------------------- delete
 async function del(paths, what) {
@@ -53,12 +53,16 @@ async function del(paths, what) {
     ? `Delete ${what} from the Tesla USB?\n\nThis permanently deletes the selected footage from the drive.`
     : `Delete ${what}?\n\nIt goes to the ${TRASH}, so you can still restore it.`;
   if (!confirm(msg)) return false;
-  try { await api('/api/delete', { paths }); toast(onUsb ? `Deleted ${what}.` : `Moved ${what} to the ${TRASH}.`); return true; }
+  try { await api('/api/delete', { paths }); copyChecks.clear(); updateImpButtons(); toast(onUsb ? `Deleted ${what}.` : `Moved ${what} to the ${TRASH}.`); return true; }
   catch (e) { alert('Delete failed: ' + e.message); return false; }
 }
 
 // ---------------------------------------------------------------- library
 let LIB = [], selLib = null;
+let libraryRequest = 0, detailRequest = 0;
+const bySource = new Map();
+const copyChecks = new Map();
+$('#librarySearch').oninput = () => drawLibrary(selLib?.path);
 const videoPreviews = new IntersectionObserver(entries => {
   for (const entry of entries) {
     if (!entry.isIntersecting) continue;
@@ -68,31 +72,51 @@ const videoPreviews = new IntersectionObserver(entries => {
   }
 }, { root: $('#libDetail'), rootMargin: '160px' });
 async function loadLib(keep) {
-  const listTop = $('#libList').scrollTop, detTop = $('#libDetail').scrollTop;
+  const request = ++libraryRequest;
   if (!LIB.length) $('#libList').innerHTML = '<div class="empty">Scanning…</div>';
-  try { LIB = (await api('/api/library')).events; }
-  catch (error) {
+  try {
+    const result = await api('/api/library?summary=1');
+    if (request !== libraryRequest) return;
+    LIB = result.events;
+  } catch (error) {
+    if (request !== libraryRequest) return;
     $('#libList').innerHTML = '<div class="empty">Library unavailable</div>';
     $('#libDetail').textContent = error.message + ' · Click Refresh to try again.';
     return;
   }
-  requestAnimationFrame(() => { $('#libList').scrollTop = listTop; if (keep) $('#libDetail').scrollTop = detTop; });
   LIB.sort((a, b) => (b.first || '').localeCompare(a.first || ''));
-  const L = $('#libList'); L.innerHTML = '';
-  $('#eventCount').textContent = String(LIB.length);
-  if (!LIB.length) {
+  bySource.clear();
+  for (const event of LIB) {
+    if (!event.importedFrom) continue;
+    for (const key of [event.importedFrom, eventKey(event.importedFrom)]) {
+      if (key && !bySource.has(key)) bySource.set(key, event);
+    }
+  }
+  updateImpButtons();
+  await drawLibrary(keep);
+}
+async function drawLibrary(keep) {
+  const L = $('#libList'), listTop = L.scrollTop;
+  const query = $('#librarySearch').value.trim().toLowerCase();
+  const visible = query ? LIB.filter(ev => [ev.name, ev.comment, ev.first,
+    ...ev.events.flatMap(m => [m.city, m.street, reasonOf(m.reason).label])].join(' ').toLowerCase().includes(query)) : LIB;
+  L.replaceChildren();
+  $('#eventCount').textContent = String(visible.length);
+  if (!visible.length) {
+    detailRequest++;
     videoPreviews.disconnect();
     selLib = null;
-    $('#libDetail').innerHTML = '<div class="library-empty"><h2>Your library is empty</h2><p>Import a folder or browse events on your Tesla USB drive.</p><button class="pri" data-nav="vImport">Import a folder</button> <button data-nav="vUsb">Browse Tesla USB</button></div>';
+    $('#libDetail').innerHTML = LIB.length ? '<div class="empty">No matching events. Try another search.</div>' :
+      '<div class="library-empty"><h2>Your library is empty</h2><p>Import a folder or browse events on your Tesla USB drive.</p><button class="pri" data-nav="vImport">Import a folder</button> <button data-nav="vUsb">Browse Tesla USB</button></div>';
     return;
   }
   const monthCounts = new Map();
-  for (const ev of LIB) {
+  for (const ev of visible) {
     const key = ev.first?.slice(0, 7) || 'other';
     monthCounts.set(key, (monthCounts.get(key) || 0) + 1);
   }
   let lastMonth = null;
-  LIB.forEach(ev => {
+  visible.forEach(ev => {
     const mk = ev.first ? ev.first.slice(0, 7) : 'other';
     if (mk !== lastMonth) {
       const h = document.createElement('div'); h.className = 'dayhead libmonth';
@@ -104,18 +128,31 @@ async function loadLib(keep) {
     const when = ev.first ? fmtD(segDate(ev.first)) : '';
     const reasons = [...new Set(ev.events.map(m => reasonOf(m.reason).label))];
     d.innerHTML = `<div class="n">${esc(ev.name)}</div>${ev.comment ? `<div class="cmt">💬 ${esc(ev.comment)}</div>` : ''}<div class="m">${when}${ev.first && ev.last !== ev.first ? ' → ' + fmtT(segDate(ev.last)) : ''}</div>
-      <div class="chips"><span class="chip">${plural(ev.segments.length, 'clip')}</span>${ev.photos.length ? `<span class="chip">${plural(ev.photos.length, 'photo')}</span>` : ''}${ev.videos.length ? `<span class="chip">${plural(ev.videos.length, 'video')}</span>` : ''}<span class="chip">${MB(ev.size)}</span>${reasons.map(r => `<span class="chip">${esc(r)}</span>`).join('')}</div>`;
+      <div class="chips"><span class="chip">${plural(ev.segments, 'clip')}</span>${ev.photos ? `<span class="chip">${plural(ev.photos, 'photo')}</span>` : ''}${ev.videos ? `<span class="chip">${plural(ev.videos, 'video')}</span>` : ''}<span class="chip">${MB(ev.size)}</span>${reasons.map(r => `<span class="chip">${esc(r)}</span>`).join('')}</div>`;
     d.onclick = () => showLib(ev);
     L.appendChild(d);
   });
-  const again = keep && LIB.find(e => e.path === keep);
-  showLib(again || LIB[0]);
+  L.scrollTop = listTop;
+  const again = keep && visible.find(e => e.path === keep);
+  await showLib(again || visible[0], !!again);
 }
-function showLib(ev) {
+async function showLib(summary, restore = false) {
+  const request = ++detailRequest;
+  const D = $('#libDetail');
+  const previousTop = restore ? D.scrollTop : 0;
+  selLib = summary;
+  D.textContent = 'Loading event…';
+  let ev;
+  try { ev = await api('/api/event?p=' + encodeURIComponent(summary.path)); }
+  catch (error) {
+    if (request === detailRequest) D.textContent = error.message;
+    return;
+  }
+  if (request !== detailRequest) return;
+  requestAnimationFrame(() => { if (request === detailRequest) D.scrollTop = previousTop; });
   videoPreviews.disconnect();
   selLib = ev;
   document.querySelectorAll('.card').forEach(c => { const selected = c.dataset.path === ev.path; c.classList.toggle('sel', selected); c.setAttribute('aria-pressed', String(selected)); });
-  const D = $('#libDetail');
   const VS = videoSets(ev);
   const evTimes = ev.events.map(m => ({ t: new Date(m.timestamp), m }));
   const flagged = s => { const a = segDate(s.start), b = new Date(a.getTime() + 61000); return evTimes.find(x => x.t >= a && x.t < b); };
@@ -252,16 +289,21 @@ function libToPlayer(ev) {
 }
 
 // ---------------------------------------------------------------- USB
+let selectedRoot = null, usbRequest = 0;
 let usbLoaded = false, usbMap = null, USB = [], usbFitFor = null, usbGroups = [];
 async function loadUsb() {
   if (usbLoaded) return; usbLoaded = true;
+  const request = ++usbRequest;
   const side = $('#usbSide');
   const keepScroll = side.scrollTop, hadList = !!$('#ulist');           // refresh in place: keep your spot
   if (!hadList) side.innerHTML = '<div class="empty">Scanning the Tesla USB…</div>';
   else side.classList.add('refreshing');
   let r; try { r = await api('/api/usb'); } catch (e) { usbLoaded = false; side.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   finally { side.classList.remove('refreshing'); }
-  USB = r.events; buildDays();
+  if (request !== usbRequest) return;
+  if (!r.roots.includes(selectedRoot)) selectedRoot = r.roots[0];
+  USB = r.events.filter(e => (e.root || r.roots.find(root => e.path.startsWith(root + SEP))) === selectedRoot);
+  copyChecks.clear();
   loadUsb.restore = hadList ? keepScroll : 0;
   if (!r.roots.length) {
     if (usbMap) usbMap.eachLayer(l => { if (l instanceof L.CircleMarker) usbMap.removeLayer(l); });
@@ -284,23 +326,31 @@ async function loadUsb() {
       .bindPopup(`<b>${R.label}${force(e.meta.reason)}</b><br>${fmtD(new Date(e.meta.timestamp))}<br>${esc([e.meta.street, e.meta.city].filter(Boolean).join(', '))}<br><br><button class="pri" data-uplay="${esc(e.path)}">▶ Watch</button> <button data-uimp="${esc(e.path)}">⤓ Import</button>`);
     m.addTo(layers[R.key]); markers.set(e.path, m);
   });
-  const fitKey = r.roots.join('|');                                   // zoom to fit only for a newly connected drive
+  const fitKey = selectedRoot;                                   // zoom to fit only for a newly connected drive
   if (withLoc.length && usbFitFor !== fitKey) { usbMap.fitBounds(L.latLngBounds(withLoc.map(e => [+e.meta.est_lat, +e.meta.est_lon])), { padding: [30, 30] }); usbFitFor = fitKey; }
   const hide = usbHidden;             // remembered filter choices ("person nearby" hidden from the list by default)
-  side.innerHTML = DRIVES.map(d => `<div class="usbhead">💾 <b>${esc(d.label || 'Tesla drive')} (${esc(d.drive)})</b> · ${d.total ? MB(d.total - d.free) + ' used of ' + MB(d.total) : 'Space unavailable'}
+  const picker = r.roots.length > 1 ? `<label class="drive-picker">Tesla drive
+    <select id="selectedDrive">${r.roots.map(root => `<option ${root === selectedRoot ? 'selected' : ''}>${esc(root)}</option>`).join('')}</select></label>` : '';
+  side.innerHTML = picker + DRIVES.filter(d => d.root === selectedRoot).map(d => `<div class="usbhead">💾 <b>${esc(d.label || 'Tesla drive')} (${esc(d.drive)})</b> · ${d.total ? MB(d.total - d.free) + ' used of ' + MB(d.total) : 'Space unavailable'}
       <button class="mini" data-eject="${esc(d.drive)}" style="float:right">⏏ Eject</button>
       <div class="bar"><i style="width:${d.total ? Math.round((d.total - d.free) / d.total * 100) : 0}%"></i></div></div>`).join('') +
-    `<div class="filters"><div class="muted" style="margin-bottom:6px">${USB.length} events on ${esc(r.roots.join(', '))} · ticked types show in the list</div>${REASONS.filter(x => counts[x.key]).map(x => `<label><input type="checkbox" data-f="${x.key}" ${hide.has(x.key) ? '' : 'checked'}><span class="dot" style="background:${x.color}"></span>${x.label}<span class="cnt">${counts[x.key]}</span></label>`).join('')}</div><div id="ulist"></div>`;
+    `<div class="filters"><div class="muted" style="margin-bottom:6px">${USB.length} events on ${esc(selectedRoot)}</div>${REASONS.filter(x => counts[x.key]).map(x => `<label><input type="checkbox" data-f="${x.key}" ${hide.has(x.key) ? '' : 'checked'}><span class="dot" style="background:${x.color}"></span>${x.label}<span class="cnt">${counts[x.key]}</span></label>`).join('')}</div><div id="ulist"></div>`;
+  if ($('#selectedDrive')) $('#selectedDrive').onchange = event => {
+    selectedRoot = event.target.value;
+    if (cur?.usbPath && P.style.display === 'flex') closePlayer();
+    usbLoaded = false; loadUsb();
+  };
   const draw = () => {
     const on = new Set([...side.querySelectorAll('[data-f]')].filter(c => c.checked).map(c => c.dataset.f));
-    if (usbMap) REASONS.forEach(x => on.has(x.key) || x.key === 'object' ? usbMap.addLayer(layers[x.key]) : usbMap.removeLayer(layers[x.key]));
+    if (usbMap) REASONS.forEach(x => on.has(x.key) ? usbMap.addLayer(layers[x.key]) : usbMap.removeLayer(layers[x.key]));
     const list = USB.filter(e => e.kind === 'RecentClips' || on.has(reasonOf(e.meta.reason).key))
       .sort((a, b) => (b.meta.timestamp || 'z').localeCompare(a.meta.timestamp || 'z'));
+    buildDays(list);
     let lastDay = null;
     $('#ulist').innerHTML = list.map(e => {
       const k = dayOf(e), D = DAYS.get(k);
       const head = k !== lastDay && D ? `<div class="dayhead"><div><b>${fmtDay(k)}</b><div class="w">${plural(D.events.length, 'event')}${D.recent.length ? ` + ${plural(D.recent.length, 'RecentClips minute')}` : ''} · ${MB(D.size)}</div></div>
-        <button class="del" data-delday="${k}" title="Delete everything the car recorded on this day from the drive">🗑 Delete day</button></div>` : '';
+        <button class="del" data-delday="${k}" title="Permanently delete visible recordings for this date on the selected drive">Delete shown…</button></div>` : '';
       lastDay = k;
       const R = e.kind === 'RecentClips' ? { label: 'RecentClips (rolling buffer)', color: '#555' } : reasonOf(e.meta.reason);
       return head + (() => {
@@ -308,7 +358,12 @@ async function loadUsb() {
       return `<div class="uitem" data-upath="${esc(e.path)}"><span class="dot" style="background:${R.color};margin-top:3px"></span><div><div class="t">${R.label}${force(e.meta.reason)}</div><div class="w">${when} · ${esc([e.meta.street, e.meta.city].filter(Boolean).join(', ') || e.kind)} · ${MB(e.size)}</div></div>
         <div class="acts"><button data-uplay="${esc(e.path)}" title="Watch">▶</button><button data-uimp="${esc(e.path)}" style="min-width:74px">⤓ Import</button><button class="del" data-udel="${esc(e.path)}" title="Delete from USB">🗑</button></div></div>`;
       })();
-    }).join('');
+    }).join('') || '<div class="empty">No recordings match these filters.</div>';
+    for (const row of side.querySelectorAll('.uitem')) {
+      const label = document.createElement('div');
+      label.className = 'copy-state';
+      row.querySelector('.w').after(label);
+    }
     updateImpButtons(); if (cur && cur.usbPath && P.style.display === 'flex') markPlaying(cur.usbPath);
     $('#ulist').querySelectorAll('.uitem').forEach(d => d.onclick = ev => { if (ev.target.closest('button')) return; const m = markers.get(d.dataset.upath); if (m) { usbMap.setView(m.getLatLng(), 16); m.openPopup(); } });
   };
@@ -330,10 +385,10 @@ function dayOf(e) {
   return e.meta.timestamp ? ymd(new Date(e.meta.timestamp)) : (e.first || '').slice(0, 10);
 }
 const fmtDay = k => new Date(k + 'T12:00:00').toLocaleDateString('en-CA', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
-function buildDays() {
+function buildDays(visible) {
   DAYS = new Map();
   const get = k => { if (!DAYS.has(k)) DAYS.set(k, { events: [], recent: [], size: 0 }); return DAYS.get(k); };
-  USB.forEach(e => {
+  visible.forEach(e => {
     if (e.kind === 'RecentClips') e.segments.forEach(s => { const D = get(s.start.slice(0, 10)); D.recent.push(s); D.size += s.size || 0; });
     else { const D = get(dayOf(e)); D.events.push(e); D.size += e.size || 0; }
   });
@@ -345,16 +400,17 @@ async function deleteDay(k) {
   D.events.forEach(e => { const l = reasonOf(e.meta.reason).label; byType[l] = (byType[l] || 0) + 1; });
   const lines = Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([l, n]) => `   • ${n} × ${l}`);
   if (D.recent.length) lines.push(`   • ${plural(D.recent.length, 'minute')} of RecentClips`);
-  const notOnPc = D.events.filter(e => impState(e.path).state !== 'done').length;
-  const msg = `Delete EVERYTHING recorded on ${fmtDay(k)} from the Tesla drive?\n\n${lines.join('\n')}\n   = ${MB(D.size)}\n\n` +
-    (notOnPc ? `⚠ ${plural(notOnPc, 'event')} from this day ${notOnPc === 1 ? 'is' : 'are'} NOT copied to your library.\n` : '✓ All events from this day are already in your library.\n') +
-    `\nDelete day skips copy verification and permanently removes the listed footage. To verify a saved event first, use Check saved copy.`;
+  const hidden = USB.filter(e => e.kind !== 'RecentClips' && dayOf(e) === k && !D.events.includes(e)).length;
+  const root = selectedRoot;
+  const msg = `Permanently delete these recordings for ${fmtDay(k)} from ${root}?\n\n${lines.join('\n')}\nTotal ${MB(D.size)}\n` +
+    (hidden ? `\n${plural(hidden, 'hidden event')} excluded.\n` : '') +
+    '\nThis action skips backup verification. Use Check saved copy on an individual event to verify before deleting.';
   if (!confirm(msg)) return;
   if (P.style.display === 'flex' && cur && cur.usbPath && (D.events.some(e => e.path === cur.usbPath) || (D.recent.length && usbByPath(cur.usbPath)?.kind === 'RecentClips'))) closePlayer();
   const paths = D.events.map(e => e.path).concat(...D.recent.map(s => Object.values(s.cams)));
   try {
-    await api('/api/delete', { paths });
-    toast(`Deleted ${fmtDay(k)} from the drive (${MB(D.size)}).`, 5000);
+    await api('/api/delete', { paths, root });
+    toast(`Deleted shown recordings for ${fmtDay(k)} from the drive (${MB(D.size)}).`, 5000);
   } catch (x) { alert('Delete failed: ' + x.message); }
   usbLoaded = false; loadUsb();
 }
@@ -402,6 +458,7 @@ async function saveEvent(reviewAfter) {
   IMPORT_STARTING.add(e.path); setTimeout(() => IMPORT_STARTING.delete(e.path), 4000);
   $('#impDlg').style.display = 'none';
   try {
+    copyChecks.delete(e.path);
     const job = await api('/api/import', { src: e.path, name: usbName(e), date: impDate(e), comment: $('#impCmt').value,
       grid: impPrefs.grid, separate: impPrefs.sep, organized: true });
     if (reviewAfter) reviewJobs.add(job.id);
@@ -417,7 +474,7 @@ async function checkDrives() {
   const sig = d.map(x => x.root).join('|');
   if (driveSig !== null && sig !== driveSig) {
     const added = d.filter(x => !DRIVES.some(o => o.root === x.root)), removed = DRIVES.filter(o => !d.some(x => x.root === o.root));
-    DRIVES = d; driveHidden = false;
+    DRIVES = d; driveHidden = false; copyChecks.clear();
     if (added.length) showDriveBar('on', added[0]); else if (removed.length) showDriveBar('gone', removed[0]);
     usbLoaded = false; if ($('#vUsb').classList.contains('on')) loadUsb();
   } else if (driveSig === null) { DRIVES = d; if (d.length) showDriveBar('on', d[0]); }
@@ -459,7 +516,7 @@ document.addEventListener('click', async ev => {
   }
   const pl = ev.target.closest('[data-uplay]'), im = ev.target.closest('[data-uimp]'), dl = ev.target.closest('[data-udel]');
   if (pl) {
-    const e = usbByPath(pl.dataset.uplay);
+    const e = usbByPath(pl.dataset.uplay); if (!e) return;
     openPlayer({ title: (e.kind === 'RecentClips' ? 'RecentClips' : reasonOf(e.meta.reason).label + force(e.meta.reason)) + ' · ' + esc([e.meta.street, e.meta.city].filter(Boolean).join(', ')),
       segs: e.segments, eventTs: e.meta.timestamp, outDir: joinPath(usbEventDir(e), 'Merged videos'), exportTitle: usbName(e), floating: true, usbPath: e.path,
       onDeleted: () => { usbLoaded = false; loadUsb(); } }, null, 0, true);
@@ -476,6 +533,7 @@ document.addEventListener('click', async ev => {
     openImport(e);
   }
   if (dl) { const e = usbByPath(dl.dataset.udel);
+    if (!e || impState(e.path).state === 'copying') return;
     const saved = savedCopy(e.path);
     if (saved) return reviewCopy(e.path, saved.path);
     if (await del([e.path], `this event (${MB(e.size)})`)) { usbLoaded = false; loadUsb(); } }
@@ -487,7 +545,11 @@ $('#impName').oninput = () => $('#impName').dataset.touched = 1;
 $('#impGo').onclick = async () => {
   const src = $('#impSrc').value.trim(); if (!src) return;
   $('#impGo').disabled = true;
-  try { await api('/api/import', { src, name: $('#impName').value.trim() }); $('#impSrc').value = ''; $('#impName').value = ''; delete $('#impName').dataset.touched; pollJobs(); }
+  try {
+    await api('/api/import', { src, name: $('#impName').value.trim() });
+    $('#impSrc').value = ''; $('#impName').value = ''; delete $('#impName').dataset.touched;
+    $('.tab[data-v="vActivity"]').click();
+  }
   catch (e) { $('#impGo').disabled = false; alert('Import failed: ' + e.message); }
 };
 // ---- import state per drive event: idle / copying N% / done (on the PC)
@@ -499,7 +561,7 @@ function eventKey(path) {
 }
 function savedCopy(src) {
   const key = eventKey(src);
-  return LIB.find(e => e.importedFrom === src) || (key && LIB.find(e => eventKey(e.importedFrom) === key));
+  return bySource.get(src) || bySource.get(key);
 }
 
 const verifyDialog = $('#verifyDialog');
@@ -521,6 +583,7 @@ async function checkSaved(remove) {
   const src = reviewSource, dest = $('#verifyDest').value;
   const serial = ++reviewSerial;
   const status = $('#verifyStatus');
+  $('#verifyProgress').hidden = true;
   $('#verifyDelete').disabled = true;
   $('#verifyCheck').disabled = true;
   $('#verifyOpen').disabled = !dest;
@@ -532,19 +595,42 @@ async function checkSaved(remove) {
   $('#verifySave').disabled = $('#verifyOpen').disabled = remove;
   $('#verifyDest').disabled = $('#verifyClose').disabled = remove;
   status.textContent = remove ? 'Rechecking both copies before deletion…' : 'Comparing the original files byte for byte…';
+  const id = crypto.randomUUID();
+  copyChecks.delete(src);
+  const progress = $('#verifyProgress');
+  progress.removeAttribute('value');
+  progress.hidden = false;
+  const timer = setInterval(async () => {
+    try {
+      const p = await api('/api/verification?id=' + id);
+      if (serial !== reviewSerial || progress.hidden || !p.total) return;
+      const pct = Math.floor(100 * p.done / p.total);
+      const seconds = p.done ? Math.ceil((p.total - p.done) * p.elapsed / p.done) : 0;
+      progress.value = pct;
+      status.textContent = `${remove ? 'Rechecking' : 'Verifying'} · ${pct}% · ${MB(p.done)} of ${MB(p.total)}` +
+        (seconds ? ` · about ${fmtDur(seconds)} left` : '');
+    } catch { /* The verification response reports completion or failure. */ }
+  }, 700);
   try {
-    const r = await api(remove ? '/api/delete-verified' : '/api/verify-import', { src, dest });
+    const r = await api(remove ? '/api/delete-verified' : '/api/verify-import', { src, dest, id });
     if (serial !== reviewSerial) return;
     if (remove) {
       verifyDialog.close(); usbLoaded = false; await loadUsb();
       toast(`Deleted ${plural(r.files, 'verified file')} from the Tesla USB. Your library copy is saved.`, 6500);
     } else {
+      copyChecks.set(src, { dest, label: 'Verified' });
       status.textContent = `Verified · ${plural(r.files, 'file')} match · ${MB(r.bytes)}`;
       $('#verifyDelete').disabled = false;
     }
   } catch (error) {
-    if (serial === reviewSerial) status.textContent = error.message;
+    if (serial === reviewSerial) {
+      copyChecks.set(src, { dest, label: 'Verification failed' });
+      status.textContent = error.message;
+    }
   } finally {
+    clearInterval(timer);
+    if (serial === reviewSerial) progress.hidden = true;
+    updateImpButtons();
     if (serial === reviewSerial) {
       $('#verifySave').disabled = $('#verifyCheck').disabled = $('#verifyOpen').disabled = false;
       $('#verifyDest').disabled = $('#verifyClose').disabled = false;
@@ -564,30 +650,42 @@ $('#verifyOpen').onclick = () => {
   const ev = LIB.find(e => e.path === $('#verifyDest').value);
   if (!ev) return;
   verifyDialog.close(); if (P.style.display === 'flex') closePlayer();
-  $('.tab[data-v="vLib"]').click(); showLib(ev);
+  $('.tab[data-v="vLib"]').click(); $('#librarySearch').value = ''; drawLibrary(ev.path);
 };
 function impState(src) {
   const j = JOBS_NOW.filter(x => x.kind !== 'export' && x.src === src).pop();
   if (j && ['counting', 'copying'].includes(j.state)) return { state: 'copying', pct: j.total ? Math.round(j.done / j.total * 100) : 0 };
   if (j && j.state === 'error') return { state: 'error', msg: j.error };
   const x = JOBS_NOW.filter(y => y.kind === 'export' && y.for_src === src).pop();   // merged videos being made
-  if (x && ['preparing', 'exporting'].includes(x.state)) return { state: 'copying', merging: true, pct: Math.round(x.done) };
-  const saved = savedCopy(src) || LIB.find(ev => j?.state === 'done' && ev.path === j.dest);
+  if (x && ['queued', 'preparing', 'exporting'].includes(x.state)) return { state: 'copying', merging: true, pct: Math.round(x.done) };
+  const checked = copyChecks.get(src);
+  const saved = (checked && LIB.find(ev => ev.path === checked.dest)) || savedCopy(src) ||
+    (j?.state === 'done' && LIB.find(ev => ev.path === j.dest));
   if (saved) return { state: 'done', name: saved.name, dest: saved.path };
   return { state: 'idle' };
 }
-function impLabel(src) {
-  const s = impState(src);
+function impLabel(s) {
   return s.state === 'copying' ? `${s.merging ? 'Merging' : 'Copying'} ${s.pct}%` : s.state === 'done' ? 'Check saved copy' : s.state === 'error' ? '⚠ Retry import' : '⤓ Import';
 }
 function updateImpButtons() {
   document.querySelectorAll('[data-uimp]').forEach(b => {
     const s = impState(b.dataset.uimp);
-    b.textContent = impLabel(b.dataset.uimp);
+    b.textContent = impLabel(s);
     b.classList.toggle('pri', s.state === 'idle' || s.state === 'error');
-    b.classList.toggle('ok', s.state === 'done');
+    const row = b.closest('.uitem');
+    const checked = copyChecks.get(b.dataset.uimp);
+    const verified = checked?.label === 'Verified' && checked.dest === s.dest;
+    b.classList.toggle('ok', verified);
+    if (row) {
+      const label = row.querySelector('.copy-state');
+      label.textContent = ({idle:'Not imported', copying:s.merging ? 'Merging videos' : 'Importing',
+        error:'Import failed', done:checked?.label || 'Saved · verify copy'})[s.state];
+      label.classList.toggle('verified', verified);
+      label.classList.toggle('failed', label.textContent.includes('failed'));
+      row.querySelector('[data-udel]').disabled = s.state === 'copying';
+    }
     b.disabled = s.state === 'copying';
-    b.title = s.state === 'done' ? `Already copied to your library as "${s.name}"` : s.state === 'error' ? s.msg : 'Copy this event to your library';
+    b.title = s.state === 'done' ? `Compare with "${s.name}"` : s.state === 'error' ? s.msg : 'Copy this event to your library';
   });
   const pi = $('#pimp');
   if (pi) { pi.style.display = cur && cur.usbPath && P.style.display === 'flex' ? '' : 'none'; if (cur && cur.usbPath) pi.dataset.uimp = cur.usbPath; }
@@ -599,19 +697,23 @@ function markPlaying(path) {
 let pollH = null, seenDone = new Set();
 async function pollJobs() {
   clearTimeout(pollH);
-  const jobs = await api('/api/jobs'); JOBS_NOW = jobs;
+  const jobs = await api('/api/jobs');
+  clearTimeout(pollH);
+  JOBS_NOW = jobs;
+  const active = jobs.filter(j => !['done', 'error'].includes(j.state)).length;
+  $('#activeCount').textContent = active ? ' (' + active + ')' : '';
   $('#jobs').innerHTML = jobs.length ? jobs.slice().reverse().map(j => {
     const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
     const exp = j.kind === 'export';
     const st = j.state === 'done' ? (exp ? `✅ Exported ${j.files} video${j.files > 1 ? 's' : ''} to ${esc(j.dest)}` : `✅ Done · ${j.files} files · ${MB(j.total)}`)
-      : j.state === 'error' ? `❌ ${esc(j.error)}` : j.state === 'counting' || j.state === 'preparing' ? 'Preparing…'
+      : j.state === 'queued' ? 'Queued' : j.state === 'error' ? `❌ ${esc(j.error)}` : j.state === 'counting' || j.state === 'preparing' ? 'Preparing…'
       : exp ? `Exporting ${esc(j.step || '')} ${pct}%` : `Copying ${pct}% · ${MB(j.done)} of ${MB(j.total)}`;
     const busy = j.state === 'copying' || j.state === 'exporting';
-    return `<div class="job"><b>${exp ? '⤓ Export: ' : '⤒ Import: '}${esc(j.name)}</b><div class="muted">${esc(j.src)}</div><div>${st}</div>${busy ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>`;
+    return `<div class="job"><b>${exp ? '⤓ Export: ' : '⤒ Import: '}${esc(j.name)}</b><div class="muted">${esc(j.src)}</div><div>${st}</div>${j.warning ? `<div>${esc(j.warning)}</div>` : ''}${busy ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>`;
   }).join('') : 'No imports or exports yet.';
   let fresh = false;
   jobs.forEach(j => { if (j.state === 'done' && !seenDone.has(j.id)) { seenDone.add(j.id); fresh = true; } });
-  if (fresh) await loadLib(selLib && selLib.path);
+  if (fresh) await loadLib(selLib?.path);
   for (const j of jobs) {
     if (!reviewJobs.has(j.id)) continue;
     if (j.state === 'error') { reviewJobs.delete(j.id); toast(j.error, 7000); }
@@ -620,7 +722,8 @@ async function pollJobs() {
     }
   }
   updateImpButtons();
-  if (reviewJobs.size || jobs.some(j => ['copying', 'counting', 'exporting', 'preparing'].includes(j.state))) pollH = setTimeout(pollJobs, 1500);
+  clearTimeout(pollH);
+  if (reviewJobs.size || active) pollH = setTimeout(pollJobs, 1500);
 }
 
 // ---------------------------------------------------------------- player
@@ -890,7 +993,10 @@ $('#bexp').onclick = () => {
   if (!HAS_FFMPEG) return toast('Install FFmpeg to export video. On macOS, use brew install ffmpeg.', 7000);
   const opts = cur.segs.map((s, i) => `<option value="${i}">${optLabel(s, i)}</option>`).join('');
   $('#expFrom').innerHTML = opts; $('#expTo').innerHTML = opts;
-  $('#expFrom').value = 0; $('#expTo').value = cur.segs.length - 1;
+  const selection = [...PSEL].sort((a, b) => a - b);
+  const continuous = selection.length && selection.at(-1) - selection[0] + 1 === selection.length;
+  $('#expFrom').value = continuous ? selection[0] : 0;
+  $('#expTo').value = continuous ? selection.at(-1) : cur.segs.length - 1;
   $('#expStatus').textContent = ''; $('#expGo').disabled = false;
   expDlg.style.display = 'flex';
 };
@@ -903,24 +1009,25 @@ $('#expGo').onclick = async () => {
     $('#expGo').disabled = true;
     const job = await api('/api/export', { segs: cur.segs.slice(a, b + 1).map(s => ({ start: s.start, cams: s.cams })),
       outDir: cur.outDir, title: cur.exportTitle || cur.title, separate: sep, grid: gridOn });
-    watchExport(job.id);
+    pollJobs(); watchExport(job.id);
   } catch (e) { $('#expStatus').textContent = '❌ ' + e.message; $('#expGo').disabled = false; }
 };
 async function watchExport(id) {
   const j = (await api('/api/jobs')).find(x => x.id === id); if (!j) return;
   const st = $('#expStatus');
   if (j.state === 'done') {
-    st.innerHTML = `✅ Saved ${j.files} file${j.files > 1 ? 's' : ''}. <a href="#" id="expOpen">Open folder</a>`;
+    st.innerHTML = `✅ Saved ${j.files} file${j.files > 1 ? 's' : ''}. ${esc(j.warning || '')} <a href="#" id="expOpen">Open folder</a>`;
     $('#expOpen').onclick = ev => { ev.preventDefault(); api('/api/reveal', { path: j.outputs[0] || j.dest }); };
     $('#expGo').disabled = false; pollJobs(); return;
   }
   if (j.state === 'error') { st.textContent = '❌ ' + j.error; $('#expGo').disabled = false; return; }
-  st.textContent = `${j.state === 'preparing' ? 'Preparing…' : 'Exporting ' + (j.step || '')} ${Math.round(j.done)}%`;
+  if (j.state === 'queued') st.textContent = 'Queued behind another export…';
+  else st.textContent = `${j.state === 'preparing' ? 'Preparing…' : 'Exporting ' + (j.step || '')} ${Math.round(j.done)}%`;
   setTimeout(() => watchExport(id), 1000);
 }
 
 document.addEventListener('keydown', ev => {
-  if (P.style.display !== 'flex' || ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT') return;
+  if (verifyDialog.open || P.style.display !== 'flex' || ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT') return;
   if (ev.key === 'Escape') { if (expDlg.style.display === 'flex') expDlg.style.display = 'none'; else closePlayer(); }
   else if (ev.key === ' ') { ev.preventDefault(); playing ? pauseAll() : playAll(); }
   else if (ev.key === 'ArrowLeft') seekWall(curWall() - 5000);

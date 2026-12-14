@@ -15,6 +15,7 @@
     <button class="tab on" data-v="vLib" aria-current="page">Library</button>
     <button class="tab" data-v="vUsb">Tesla USB<span class="badge" id="usbBadge" style="display:none"></span></button>
     <button class="tab" data-v="vImport">Import</button>
+    <button class="tab" data-v="vActivity">Activity<span id="activeCount"></span></button>
   </nav>
   <span class="sp"></span>
   <span class="lib" id="libPath"></span>
@@ -23,7 +24,9 @@
 <div id="driveBar"><span id="driveMsg"></span><span class="sp"></span><span id="driveBtns"></span><button id="driveX" title="Hide">✕</button></div>
 <main>
   <section class="view on" id="vLib">
-    <aside id="libSidebar"><div class="list-head"><h2>Events</h2><span id="eventCount"></span></div><div id="libList"></div></aside>
+    <aside id="libSidebar"><div class="list-head"><h2>Events</h2><span id="eventCount"></span></div>
+      <input type="search" id="librarySearch" aria-label="Search events" placeholder="Search date, place or notes">
+      <div id="libList"></div></aside>
     <div id="libDetail"></div>
   </section>
   <section class="view" id="vUsb">
@@ -44,6 +47,8 @@
       <h2>Tesla USB</h2>
       <div class="muted">Choose an event on a connected drive. <button class="text-action" data-nav="vUsb">Open Tesla USB</button></div>
     </div>
+  </section>
+  <section class="view" id="vActivity">
     <div class="box">
       <h2>Imports &amp; exports</h2>
       <div id="jobs" class="muted">No imports or exports yet.</div>
@@ -98,6 +103,7 @@
   <h3 id="verifyTitle">Check saved footage</h3>
   <p id="verifySource"></p>
   <label>Saved event <select id="verifyDest"></select></label>
+  <progress id="verifyProgress" hidden max="100" aria-label="Original files checked"></progress>
   <p id="verifyStatus" role="status" aria-live="polite"></p>
   <div class="btns"><button id="verifyClose">Close</button><button id="verifyOpen">View saved event</button>
     <button id="verifySave">Save another copy</button><button id="verifyCheck">Verify again</button><button class="del" id="verifyDelete" disabled>Delete from Tesla USB…</button></div>
@@ -107,7 +113,7 @@
   <label>From <select id="expFrom"></select></label>
   <label>To &nbsp;&nbsp;&nbsp;<select id="expTo"></select></label>
   <label><input type="checkbox" id="expSep" checked> One video per camera (fast, original quality)</label>
-  <label><input type="checkbox" id="expGrid"> One 4-camera grid video (slower, uses the graphics card)</label>
+  <label><input type="checkbox" id="expGrid"> One synchronized 4-camera grid (missing footage appears black)</label>
   <div class="muted">Saved in the event's <b>Merged videos</b> folder. Seconds the car didn't record are skipped.</div>
   <div id="expStatus" class="muted" style="margin-top:10px"></div>
   <div class="btns"><button id="expClose">Close</button><button class="pri" id="expGo">Export</button></div>

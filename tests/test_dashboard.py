@@ -115,6 +115,106 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual((saved / 'rear.mp4').read_bytes(), b'rear')
             with self.assertRaises(ValueError): server.verify_usb_import(str(usb), str(saved.parent), True)
 
+    def test_active_copy_protects_source_children_and_destination(self):
+        source = self.root / 'TeslaCam' / 'SavedClips' / 'Event'
+        source.mkdir(parents=True)
+        clip = source / 'front.mp4'
+        clip.write_bytes(b'original')
+        entered = threading.Event()
+        resume = threading.Event()
+
+        def pause_copy(*args):
+            entered.set()
+            resume.wait(5)
+
+        with patch.object(server, 'usb_roots', return_value=[str(source.parents[1])]), \
+             patch.object(server.shutil, 'copystat', side_effect=pause_copy), \
+             patch.object(server, 'recycle') as recycle:
+            job = server.start_import(str(source), 'Test')
+            try:
+                self.assertTrue(entered.wait(3))
+                for target in (clip, source, source.parent, job['dest']):
+                    with self.assertRaisesRegex(ValueError, 'using this footage'):
+                        server.delete_paths([str(target)])
+                recycle.assert_not_called()
+            finally:
+                resume.set()
+                deadline = time.monotonic() + 3
+                while job['state'] == 'copying' and time.monotonic() < deadline: time.sleep(.01)
+            self.assertEqual(job['state'], 'done')
+
+    def test_queued_exports_protect_inputs_but_allow_verifying_saved_originals(self):
+        usb = self.root / 'TeslaCam'
+        src = usb / 'SavedClips' / 'Event'
+        saved = self.library / 'Event' / server.ORIGINALS
+        for folder in (src, saved):
+            folder.mkdir(parents=True)
+            (folder / 'front.mp4').write_bytes(b'original')
+        entered, resume = threading.Event(), threading.Event()
+
+        def pause_probe(path):
+            entered.set()
+            resume.wait(5)
+            return 1
+
+        def export(folder, title):
+            segments = [{'start': '2026-06-17_12-00-00', 'cams': {'front': str(folder / 'front.mp4')}}]
+            return server.start_export(segments, str(saved.parent / server.MERGED), title, True, False)
+
+        with patch.object(server, 'usb_roots', return_value=[str(usb)]), \
+             patch.object(server, 'find_tool', return_value='ffmpeg'), \
+             patch.object(server, 'probe_duration', side_effect=pause_probe), \
+             patch.object(server, 'run_ffmpeg'):
+            first = export(saved, 'Saved')
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(server.verify_usb_import(str(src), str(saved.parent))['files'], 1)
+                second = export(src, 'USB')
+                self.assertEqual(second['state'], 'queued')
+                with self.assertRaisesRegex(ValueError, 'using this footage'):
+                    server.verify_usb_import(str(src), str(saved.parent), delete=True)
+                self.assertTrue((src / 'front.mp4').exists())
+            finally:
+                resume.set()
+                server.EXPORTS.submit(lambda: None).result(timeout=5)
+            for job in (first, second):
+                self.assertEqual(server.JOBS[job['id']]['state'], 'done')
+
+    def test_bulk_delete_stays_on_selected_drive(self):
+        roots = [str(self.root / drive / 'TeslaCam') for drive in ('A', 'B')]
+        a, b = [os.path.join(root, 'SavedClips', 'Event') for root in roots]
+        with patch.object(server, 'usb_roots', return_value=roots), patch.object(server, 'recycle') as recycle:
+            for paths in ([a, b], [b], [a, str(self.library / 'Other')]):
+                with self.assertRaises(ValueError): server.delete_paths(paths, roots[0])
+            recycle.assert_not_called()
+            server.delete_paths([a], roots[0])
+            recycle.assert_called_once_with([a])
+
+    def test_usb_cache_reuses_unchanged_events_and_detects_new_files(self):
+        drive = self.root / 'TeslaCam'
+        event = drive / 'SavedClips' / 'Event'
+        event.mkdir(parents=True)
+        (event / 'photo.jpg').write_bytes(b'one')
+        with patch.object(server, 'usb_roots', return_value=[str(drive)]), \
+             patch.object(server, 'scan_event_folder', wraps=server.scan_event_folder) as scan:
+            first = server.scan_usb()
+            self.assertEqual(first, server.scan_usb())
+            self.assertEqual(scan.call_count, 1)
+            (event / 'second.jpg').write_bytes(b'two')
+            self.assertEqual(len(server.scan_usb()[0]['photos']), 2)
+            self.assertEqual(scan.call_count, 2)
+
+    def test_summary_omits_camera_paths(self):
+        event = self.library / 'Drive'
+        event.mkdir()
+        for camera in ('front', 'back'):
+            (event / f'2026-06-17_21-32-00-{camera}.mp4').touch()
+        (event / 'photo.jpg').touch()
+        summary, = server.scan_library(summary=True)
+        self.assertEqual((summary['segments'], summary['photos']), (1, 1))
+        self.assertNotIn('front.mp4', str(summary))
+        self.assertEqual(len(server.scan_library()[0]['segments'][0]['cams']), 2)
+
     def test_mac_drive_status_and_eject(self):
         volume = self.root / 'Tesla USB'
         root = volume / 'TeslaCam'

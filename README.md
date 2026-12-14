@@ -15,6 +15,7 @@ The app serves footage on `127.0.0.1`. Playback and imports work offline. The op
 ## Features
 
 ### Library
+- Search by date, place, event type, or notes. The event list loads summaries and fetches clip and photo details when you open an event.
 - **Organized by date.** Events live in `Year\YYYY-MM Month\<event>` folders. The list is grouped by month ("June 2026 · 3 events").
 - **Event detail.** It shows:
   - the event's Tesla info (reason, time, place, map);
@@ -39,7 +40,7 @@ The app serves footage on `127.0.0.1`. Playback and imports work offline. The op
 - **Several clips at once:**
   - In the event's clip table: tick boxes, click rows, or Shift-click a range. Then use **Delete selected**.
   - In the player: **⟦ Mark start** / **Mark end ⟧** (keys `I` / `O`), or Ctrl/Shift-click timeline bars. Then use **Delete selected** (or the `Delete` key).
-- **Tesla USB:** delete a whole event, or a **whole day** with 🗑 *Delete day*.
+- **Tesla USB** lets you choose one drive. **Delete shown…** permanently discards the recordings shown for that date on the selected drive. The confirmation lists excluded hidden events. Imports and exports block deletion of files they are using.
 - Library deletions go to **Trash** on macOS or the **Recycle Bin** on Windows.
 - Files on the Tesla USB are deleted **permanently** after confirmation.
 
@@ -47,7 +48,7 @@ The app serves footage on `127.0.0.1`. Playback and imports work offline. The op
 - **Live detection:** a banner appears as soon as a Tesla drive with a top-level `TeslaCam` folder is plugged in. There's a ⏏ **Eject** button too.
 - **Map of every Saved/Sentry event,** read from each event's `event.json`. It has filters and a list grouped by day. The scroll position, map view and filters are kept when the list refreshes.
 - **Save to library** copies an event from the drive. **Save & delete…** saves it, then opens a byte-for-byte check. You can view the saved event or confirm deletion from the Tesla USB.
-- **Check saved copy** repeats verification for an existing import, including after a restart or a drive-letter change. If you imported a folder manually, use **Check an existing library copy** to select it. **Delete from Tesla USB…** compares the files again after confirmation. Missing or changed originals block verified deletion. The separate *Delete day* action discards a day without this check.
+- **Check saved copy** repeats verification for an existing import, including after a restart or a drive-letter change. If you imported a folder manually, use **Check an existing library copy** to select it. **Delete from Tesla USB…** compares the files again after confirmation. Missing or changed originals block verified deletion. The separate **Delete shown…** action skips verification. Verification shows progress and an estimated time remaining. Refresh clears the previous check result.
 
 ### Import
 The dialog asks for:
@@ -63,6 +64,10 @@ The **Import** tab also copies any folder (for example `\\NAS\share\...`) into t
 From the player you can join a range of clips into:
 - one video per camera, losslessly (`-c copy`);
 - and/or a 2×2 4-camera video, encoded using VideoToolbox on Mac or NVENC on Windows, with a libx264 CPU fallback.
+
+The grid starts each segment at its clip timestamp, padding missing or short views with black. Unrecorded gaps between clips are skipped. Per-camera files contain the available footage for each camera. Mark a continuous range in the player to preselect it for export.
+
+**Activity** shows import progress and queued, running, or completed exports. One export runs at a time.
 
 Exports go to the event's own `Merged videos` folder.
 

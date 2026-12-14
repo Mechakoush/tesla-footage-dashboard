@@ -4,6 +4,8 @@ Run:  python server.py        then open http://127.0.0.1:8765
 Only listens on this PC (127.0.0.1). Library folder = the folder above this one.
 """
 import hashlib, json, os, re, secrets, shutil, string, subprocess, sys, threading, time, uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 # Load everything up front. The exe reads modules from its own file the first time they are used, so a module
@@ -199,10 +201,11 @@ def dir_size(p):
             except OSError: pass
     return t
 
-def scan_event_folder(path, name=None):
+def scan_event_folder(path, name=None, summary=False):
     """Describe one event folder: Tesla clip segments (grouped by start time), photos, other files."""
     segs, photos, videos, others, meta = {}, [], [], [], []
     size, comment, imported_from = 0, '', None
+    photo_count = video_count = 0
     for root, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if not d.startswith('.')]
         for f in files:
@@ -215,6 +218,9 @@ def scan_event_folder(path, name=None):
             ext = os.path.splitext(f)[1].lower()
             if m:
                 key = (root, m.group(1))
+                if summary:
+                    segs[key] = None
+                    continue
                 s = segs.setdefault(key, {'start': m.group(1), 'dir': root, 'cams': {}, 'size': 0})
                 s['cams'][m.group(2).lower()] = full
                 s['size'] += sz
@@ -231,13 +237,14 @@ def scan_event_folder(path, name=None):
                     if origin: imported_from = origin[1].strip()
                 except OSError: comment = ''
                 others.append({'path': full, 'name': f, 'size': sz})
+            elif summary:
+                photo_count += ext in PHOTO_EXT
+                video_count += ext in VIDEO_EXT
             elif ext in PHOTO_EXT: photos.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
             elif ext in VIDEO_EXT: videos.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
             else: others.append({'path': full, 'name': os.path.relpath(full, path), 'size': sz})
-    seglist = sorted(segs.values(), key=lambda s: (s['start'], s['dir']))
-    for s in seglist: s['sub'] = os.path.relpath(s['dir'], path) if s['dir'] != path else ''
-    first = seglist[0]['start'] if seglist else None
-    last = seglist[-1]['start'] if seglist else None
+    starts = [start for _, start in segs]
+    first, last = min(starts, default=None), max(starts, default=None)
     if not first:          # no clips (e.g. only merged videos): date it from event.json or the folder name
         ts = next((m.get('timestamp') for m in meta if m.get('timestamp')), '')
         d = re.match(r'(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})', ts) or \
@@ -245,17 +252,25 @@ def scan_event_folder(path, name=None):
         if d:
             g = [x or '00' for x in d.groups()] + ['00'] * (6 - len(d.groups()))
             first = last = f'{g[0]}-{g[1]}-{g[2]}_{g[3]}-{g[4]}-{g[5]}'
-    return {
+    result = {
         'name': name or os.path.basename(path), 'path': path, 'size': size,
-        'segments': seglist, 'photos': sorted(photos, key=lambda x: x['name']),
-        'videos': sorted(videos, key=lambda x: x['name']), 'others': others, 'events': meta,
-        'first': first, 'last': last,
-        'mtime': os.path.getmtime(path), 'comment': comment, 'importedFrom': imported_from,
+        'first': first, 'last': last, 'comment': comment, 'importedFrom': imported_from,
     }
+    if summary:
+        result.update(segments=len(segs), photos=photo_count, videos=video_count,
+                      events=[{k: m.get(k) for k in ('reason', 'city', 'street')} for m in meta])
+    else:
+        seglist = sorted(segs.values(), key=lambda s: (s['start'], s['dir']))
+        for segment in seglist:
+            segment['sub'] = os.path.relpath(segment['dir'], path) if segment['dir'] != path else ''
+        result.update(segments=seglist, photos=sorted(photos, key=lambda x: x['name']),
+                      videos=sorted(videos, key=lambda x: x['name']), others=others, events=meta,
+                      mtime=os.path.getmtime(path))
+    return result
 
 YEAR_RE, MONTH_RE = re.compile(r'^\d{4}$'), re.compile(r'^\d{4}-\d{2}( .*)?$')
 
-def scan_library():
+def scan_library(summary=False):
     """Events at the top of the library, or organized as Library\\YYYY\\YYYY-MM Month\\<event>."""
     out = []
     def walk(folder, depth):
@@ -265,23 +280,53 @@ def scan_library():
             if depth == 0 and YEAR_RE.match(n): walk(p, 1)
             elif depth == 1 and MONTH_RE.match(n): walk(p, 2)
             else:
-                ev = scan_event_folder(p)
+                ev = scan_event_folder(p, summary=summary)
                 ev['organized'] = depth > 0
                 out.append(ev)
     walk(LIBRARY, 0)
     return out
 
-def scan_usb():
+USB_CACHE = {}
+USB_SCAN_LOCK = threading.Lock()
+
+
+def cached_usb_event(path, cache):
+    # Saved and Sentry events are normally flat. Rescan nested events and the rolling buffer.
+    with os.scandir(path) as entries:
+        stamp = {}
+        for entry in entries:
+            if not entry.is_file(follow_symlinks=False): return scan_event_folder(path)
+            info = entry.stat()
+            stamp[entry.name] = (info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino)
+    previous = USB_CACHE.get(path)
+    if previous and previous[0] == stamp:
+        cache[path] = previous
+    else:
+        cache[path] = (stamp, scan_event_folder(path))
+    return cache[path][1].copy()
+
+
+def scan_usb(roots=None):
+    with USB_SCAN_LOCK:
+        cache = {}
+        events = scan_usb_roots(cache, usb_roots() if roots is None else roots)
+        USB_CACHE.clear()
+        USB_CACHE.update(cache)
+        return events
+
+
+def scan_usb_roots(cache, roots):
     out = []
-    for root in usb_roots():
+    for root in roots:
         for kind in ('SavedClips', 'SentryClips'):
             kp = os.path.join(root, kind)
             if not os.path.isdir(kp): continue
             for n in sorted(os.listdir(kp)):
                 p = os.path.join(kp, n)
                 if not os.path.isdir(p): continue
-                ev = scan_event_folder(p, name=n)
+                ev = cached_usb_event(p, cache)
                 if not any(ev[k] for k in ('segments', 'events', 'videos', 'photos', 'others')): continue
+                ev['root'] = root
                 ev['kind'] = kind
                 ev['meta'] = ev['events'][0] if ev['events'] else {}
                 del ev['events']
@@ -290,6 +335,7 @@ def scan_usb():
         if os.path.isdir(rc):
             ev = scan_event_folder(rc, name='RecentClips (rolling last hour)')
             if ev['segments']:
+                ev['root'] = root
                 ev['kind'] = 'RecentClips'; ev['meta'] = {}; del ev['events']; out.append(ev)
     return out
 
@@ -297,6 +343,43 @@ def scan_usb():
 JOBS = {}
 IMPORT_SOURCES = set()      # folders the user chose to import from (so the page may preview them)
 LOCK = threading.Lock()
+EXPORTS = ThreadPoolExecutor(max_workers=1, thread_name_prefix='video-export')
+ACTIVE = {'counting', 'copying', 'queued', 'preparing', 'exporting'}
+VERIFICATIONS = {}
+
+
+def overlaps(first, second):
+    try: return os.path.commonpath([first, second]) in (first, second)
+    except ValueError: return False
+
+
+def require_idle(paths, *, writers_only=False):
+    requested = [norm(p) for p in paths]
+    for job in list(JOBS.values()):
+        if job['state'] not in ACTIVE: continue
+        protected = (job['dest'],) if writers_only else job.get('_paths') or (job['src'], job['dest'])
+        for path in protected:
+            candidate = norm(path)
+            if any(overlaps(candidate, p) for p in requested):
+                raise ValueError('An import or export is using this footage. Wait for it to finish.')
+
+
+def delete_paths(paths, drive_root=None):
+    with LOCK:
+        if not paths or any(not allowed_delete(p) for p in paths):
+            raise ValueError('Select files in the library or on a connected Tesla drive.')
+        roots = {norm(root) for root in usb_roots()}
+        sources = {root for root in roots if any(norm(p).startswith(root + os.sep) for p in paths)}
+        if sources or drive_root:
+            if len(sources) != 1 or (drive_root and norm(drive_root) not in sources):
+                raise ValueError('Select footage on one connected Tesla drive.')
+            root = next(iter(sources))
+            if any(not norm(p).startswith(root + os.sep) for p in paths):
+                raise ValueError('The selection spans multiple locations.')
+        require_idle(paths)
+        recycle(paths)
+        return {'ok': True, 'deleted': len(paths), 'permanent': bool(sources)}
+
 
 def safe_name(s):
     s = re.sub(r'[<>:"/\\|?*]+', ' ', s).strip().rstrip('.')
@@ -329,7 +412,7 @@ def usb_inventory(src):
     return files
 
 
-def verify_usb_import(src, dest, delete=False):
+def verify_usb_import(src, dest, delete=False, progress=None):
     """Compare the USB event to saved originals. Only remove individually rechecked files."""
     src, dest = norm(src), norm(dest)
     kind = None
@@ -347,11 +430,14 @@ def verify_usb_import(src, dest, delete=False):
     saved = os.path.normcase(originals) if os.path.isdir(originals) else dest
     if norm(saved) != saved or saved == src or saved.startswith(src + os.sep) or src.startswith(saved + os.sep):
         raise ValueError('Choose an independent library copy.')
-    if any(norm(j['src']) == src and j['state'] in ('copying', 'counting') for j in list(JOBS.values())):
-        raise ValueError('Wait for the import to finish.')
+    require_idle([src])
+    # A post-import grid can safely read the saved originals while we compare them.
+    require_idle([saved], writers_only=True)
 
     files = usb_inventory(src)
     if not files: raise ValueError('There are no original files to verify.')
+    if progress is not None:
+        progress.update(total=sum(sig[2] for sig in files.values()), started=time.monotonic(), done=0)
     copies = {}
     for name, info in files.items():
         source, target = os.path.join(src, name), os.path.join(saved, name)
@@ -365,6 +451,7 @@ def verify_usb_import(src, dest, delete=False):
                 chunk = original.read(1024 * 1024)
                 if chunk != copy.read(1024 * 1024): raise ValueError(f'The saved copy does not match: {name}')
                 if not chunk: break
+                if progress is not None: progress['done'] += len(chunk)
 
     if files != usb_inventory(src) or any(checked_file(os.path.join(saved, n)) != sig for n, sig in copies.items()):
         raise ValueError('Files changed during verification. Check the event again.')
@@ -409,10 +496,10 @@ def start_import(src, name, date=None, comment='', separate=False, grid=False, o
             raise ValueError('Choose a destination inside the footage library.')
         into = os.path.join(dest, ORIGINALS) if organized else dest
         os.makedirs(into, exist_ok=False)
-    jid = uuid.uuid4().hex[:8]
-    job = {'id': jid, 'src': src, 'dest': dest, 'name': os.path.basename(dest), 'state': 'counting',
-           'total': 0, 'done': 0, 'files': 0, 'error': None, 'started': time.time()}
-    JOBS[jid] = job
+        jid = uuid.uuid4().hex[:8]
+        job = {'id': jid, 'src': src, 'dest': dest, 'name': os.path.basename(dest), 'state': 'counting',
+               'total': 0, 'done': 0, 'files': 0, 'error': None, 'started': time.time()}
+        JOBS[jid] = job
 
     def after_copy():
         if organized and not (reuse and os.path.exists(os.path.join(dest, NOTES)) and not comment):
@@ -499,13 +586,23 @@ def find_tool(name):
         if f'{name}.exe' in files: return os.path.join(root, f'{name}.exe')
     return shutil.which(name)
 
-def probe_duration(path):
+def probe_duration(path, *, required=False):
     fp = find_tool('ffprobe')
     try:
         r = subprocess.run([fp, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path],
                            capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
-        return float(r.stdout.strip())
-    except Exception: return 60.0
+        seconds = float(r.stdout.strip())
+        if seconds > 0: return seconds
+    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired): pass
+    if required:
+        if not fp:
+            # Some existing installations include only ffmpeg.
+            result = subprocess.run([find_tool('ffmpeg'), '-hide_banner', '-i', path], capture_output=True,
+                                    text=True, errors='replace', timeout=30, creationflags=NO_WINDOW)
+            match = re.search(r'Duration: (\d+):(\d+):([0-9.]+)', result.stderr)
+            if match: return 3600 * int(match[1]) + 60 * int(match[2]) + float(match[3])
+        raise RuntimeError(f'Could not read clip duration: {os.path.basename(path)}')
+    return 60.0
 
 def concat_list(paths):
     import tempfile
@@ -518,7 +615,8 @@ def run_ffmpeg(args, job, total_sec, base_done, weight):
     """Run ffmpeg, updating job['done'] (0..100) from its -progress output."""
     ff = find_tool('ffmpeg')
     out = args[-1]
-    work = os.path.join(os.path.dirname(out), EXPORT_WORK)
+    work = os.path.dirname(out)
+    if os.path.basename(work) != EXPORT_WORK: work = os.path.join(work, EXPORT_WORK)
     os.makedirs(work, exist_ok=True)
     if os.path.islink(work): raise ValueError('The export work folder must be a local directory.')
     part = os.path.join(work, f'{EXPORT_HOST}-{os.getpid()}-{uuid.uuid4().hex}.mp4.part')
@@ -573,36 +671,109 @@ def clean_partials():
                 except OSError: pass
         dirs[:] = [d for d in dirs if not d.startswith(('_', '.')) and d.casefold() != ORIGINALS.casefold()]
 
+def grid_duration(segment, following):
+    # All angles share the timestamp in the filename. Skip unrecorded gaps between clips.
+    lengths = [probe_duration(path, required=True) for cam, path in segment['cams'].items() if cam in CAMS[:4]]
+    if not lengths: raise ValueError('This clip only has pillar cameras. Choose per-camera export.')
+    seconds = max(lengths)
+    if following:
+        start = datetime.strptime(segment['start'], '%Y-%m-%d_%H-%M-%S')
+        end = datetime.strptime(following['start'], '%Y-%m-%d_%H-%M-%S')
+        if end > start: seconds = min(seconds, (end - start).total_seconds())
+    return max(1, round(seconds * 30)) / 30
+
+
+def grid_inputs(segment, seconds):
+    inputs, filters = [], []
+    for index, cam in enumerate(CAMS[:4]):
+        path = segment['cams'].get(cam)
+        if path:
+            inputs.extend(['-threads', '2', '-i', path])
+        else:
+            inputs.extend(['-f', 'lavfi', '-i', f'color=black:s=960x720:r=30:d={seconds}'])
+        # Restart each angle on the common boundary. Black padding makes a short recording visible.
+        filters.append(f'[{index}:v]setpts=PTS-STARTPTS,fps=30,scale=960:720:force_original_aspect_ratio=decrease,'
+                       f'pad=960:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,'
+                       f'tpad=stop_mode=add:stop=-1,trim=end_frame={round(seconds * 30)}[v{index}]')
+    filters.append('[v0][v1][v2][v3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0:shortest=1[v]')
+    return inputs + ['-filter_complex', ';'.join(filters), '-map', '[v]']
+
+
+def export_grid(segs, durations, out, job, base, weight):
+    # Bound open decoders even for hour-long events. Only publish the final joined MP4.
+    total = sum(durations)
+    hardware = (['-c:v', 'h264_videotoolbox', '-b:v', '8M'] if MAC else
+                ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '23', '-b:v', '0'])
+    cpu = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23']
+    work = os.path.join(os.path.dirname(out), EXPORT_WORK)
+    os.makedirs(work, exist_ok=True)
+    if os.path.islink(work): raise ValueError('Choose a local export directory.')
+    missing = sum(cam not in seg['cams'] for seg in segs for cam in CAMS[:4])
+    if missing:
+        label = 'recording' if missing == 1 else 'recordings'
+        job['warning'] = f'{missing} missing camera {label} shown in black.'
+    parts = []
+    try:
+        for encoder in (hardware, cpu):
+            elapsed = 0
+            try:
+                for i, (seg, seconds) in enumerate(zip(segs, durations)):
+                    job['step'] = f'4-camera grid · clip {i+1}/{len(segs)}'
+                    if encoder is cpu: job['step'] += ' (CPU)'
+                    if i == len(parts):
+                        parts.append(os.path.join(work, f'{EXPORT_HOST}-{os.getpid()}-{uuid.uuid4().hex}.mp4.part'))
+                    args = grid_inputs(seg, seconds) + encoder + ['-movflags', '+faststart', parts[i]]
+                    run_ffmpeg(args, job, seconds, base + weight * elapsed / total, weight * seconds / total)
+                    elapsed += seconds
+                break
+            except RuntimeError:
+                if encoder is cpu: raise
+                # Restart the grid so every part uses the same encoder configuration.
+        job['step'] = 'Joining grid clips'
+        listing = concat_list(parts)
+        try:
+            run_ffmpeg(['-f', 'concat', '-safe', '0', '-i', listing, '-c', 'copy', '-movflags', '+faststart', out],
+                       job, total, 99, 0)
+        finally:
+            os.remove(listing)
+    finally:
+        for part in parts:
+            try: os.remove(part)
+            except FileNotFoundError: pass
+
+
 def start_export(segs, out_dir, title, separate, grid, stem=None):
     if not find_tool('ffmpeg'): raise RuntimeError('Install FFmpeg to merge or export video. On macOS, run brew install ffmpeg.')
+    if not segs or not (separate or grid): raise ValueError('Choose clips and an export format.')
     for s in segs:
         for p in s['cams'].values():
             if not allowed_read(p) or not os.path.isfile(p): raise ValueError(f'Not allowed / missing: {p}')
     if not allowed_delete(out_dir) or not norm(out_dir).startswith(norm(LIBRARY) + os.sep): raise ValueError('Exports must go inside the library')
-    os.makedirs(out_dir, exist_ok=True)
     first, last = segs[0]['start'], segs[-1]['start']
     stem = safe_name(stem or (f'{title} - {first}' + (f' to {last[11:]}' if last != first else '')))
     jid = uuid.uuid4().hex[:8]
-    job = {'id': jid, 'kind': 'export', 'name': stem, 'src': f'{len(segs)} clips', 'dest': out_dir, 'state': 'preparing',
+    job = {'id': jid, 'kind': 'export', 'name': stem, 'src': f'{len(segs)} clips', 'dest': out_dir, 'state': 'queued',
            'total': 100, 'done': 0, 'files': 0, 'outputs': [], 'error': None, 'started': time.time()}
-    JOBS[jid] = job
+    job['_paths'] = {out_dir, *(os.path.dirname(p) for seg in segs for p in seg['cams'].values())}
+    with LOCK:
+        os.makedirs(out_dir, exist_ok=True)
+        JOBS[jid] = job
 
     def run():
         try:
-            cams_present = [c for c in ('front', 'back', 'left_repeater', 'right_repeater', 'left_pillar', 'right_pillar')
-                            if any(c in s['cams'] for s in segs)]
-            # durations (front if present) for progress
-            dur = {}
-            for s in segs:
-                k = 'front' if 'front' in s['cams'] else next(iter(s['cams']))
-                dur[s['start']] = probe_duration(s['cams'][k])
+            job['state'] = 'preparing'
+            cams_present = [c for c in CAMS if any(c in s['cams'] for s in segs)]
+            if grid:
+                durations = [grid_duration(seg, following) for seg, following in zip(segs, segs[1:] + [None])]
+            else:
+                durations = [probe_duration(next(iter(s['cams'].values()))) for s in segs]
             steps = (len(cams_present) if separate else 0) + (3 if grid else 0)   # grid counts as heavier
             step_w = 100.0 / max(steps, 1); done_w = 0.0
             job['state'] = 'exporting'
             if separate:
                 for cam in cams_present:
                     files = [s['cams'][cam] for s in segs if cam in s['cams']]
-                    tot = sum(dur[s['start']] for s in segs if cam in s['cams'])
+                    tot = sum(length for seg, length in zip(segs, durations) if cam in seg['cams'])
                     lp = concat_list(files)
                     out = os.path.join(out_dir, f'{stem} - {cam}.mp4')
                     job['step'] = f'{cam} camera'
@@ -610,34 +781,17 @@ def start_export(segs, out_dir, title, separate, grid, stem=None):
                     finally: os.remove(lp)
                     done_w += step_w; job['outputs'].append(out); job['files'] += 1
             if grid:
-                four = ('front', 'back', 'left_repeater', 'right_repeater')
-                gsegs = [s for s in segs if all(c in s['cams'] for c in four)]
-                if not gsegs: raise RuntimeError('No clips have all 4 cameras, so a grid video is not possible')
-                tot = sum(dur[s['start']] for s in gsegs)
-                lists = [concat_list([s['cams'][c] for s in gsegs]) for c in four]
                 out = os.path.join(out_dir, f'{stem} - 4 cameras.mp4')
-                inputs = []
-                for lp in lists: inputs += ['-f', 'concat', '-safe', '0', '-i', lp]
-                flt = ';'.join(f'[{i}:v]fps=30,scale=960:720,setsar=1[v{i}]' for i in range(4)) + \
-                      ';[v0][v1][v2][v3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0:shortest=1[v]'
-                job['step'] = '4-camera grid'
-                base = inputs + ['-filter_complex', flt, '-map', '[v]', '-movflags', '+faststart']
-                try:
-                    hw = ['-c:v', 'h264_videotoolbox', '-b:v', '8M'] if MAC else ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '23', '-b:v', '0']
-                    try: run_ffmpeg(base + hw + [out], job, tot, done_w, step_w * 3)
-                    except RuntimeError:
-                        job['step'] = '4-camera grid (CPU)'
-                        run_ffmpeg(base + ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', out], job, tot, done_w, step_w * 3)
-                finally:
-                    for lp in lists: os.remove(lp)
+                export_grid(segs, durations, out, job, done_w, step_w * 3)
                 job['outputs'].append(out); job['files'] += 1
             job['done'] = 100; job['state'] = 'done'
         except Exception as e:
             job['state'] = 'error'; job['error'] = str(e)
         finally:
             job.pop('_proc', None)
-    threading.Thread(target=run, daemon=True).start()
-    return {k: v for k, v in job.items() if not k.startswith('_')}
+            job.pop('_paths', None)
+    EXPORTS.submit(run)
+    return {k: v for k, v in job.copy().items() if not k.startswith('_')}
 
 # ---------------------------------------------------------------- HTTP
 UI_FILES = {'/' + os.path.relpath(os.path.join(root, name), RES).replace(os.sep, '/'): os.path.join(root, name)
@@ -668,9 +822,22 @@ class H(BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-            elif u.path == '/api/library': self.send_json({'library': LIBRARY, 'events': scan_library()})
+            elif u.path == '/api/library':
+                self.send_json({'library': LIBRARY, 'events': scan_library(summary=q.get('summary') == ['1'])})
+            elif u.path == '/api/event':
+                path = q.get('p', [''])[0]
+                if not norm(path).startswith(norm(LIBRARY) + os.sep) or not os.path.isdir(path):
+                    return self.send_json({'error': 'Event unavailable. Refresh the library.'}, 404)
+                self.send_json(scan_event_folder(path))
+            elif u.path == '/api/verification':
+                state = VERIFICATIONS.get(q.get('id', [''])[0], {}).copy()
+                if state:
+                    state['elapsed'] = time.monotonic() - state.pop('started')
+                self.send_json(state)
             elif u.path == '/api/drives': self.send_json(drive_status())
-            elif u.path == '/api/usb':self.send_json({'roots': usb_roots(), 'events': scan_usb()})
+            elif u.path == '/api/usb':
+                roots = usb_roots()
+                self.send_json({'roots': roots, 'events': scan_usb(roots)})
             elif u.path == '/api/version': self.send_json({'version': VERSION, 'pid': os.getpid()})
             elif u.path == '/api/ping':
                 global LAST_PING; LAST_PING = time.time(); self.send_json({'ok': True})
@@ -729,15 +896,17 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path).path
         try:
             if u in ('/api/verify-import', '/api/delete-verified'):
-                with LOCK:
-                    result = verify_usb_import(body['src'], body['dest'], delete=u == '/api/delete-verified')
-                self.send_json(result)
+                check_id = body.get('id') or uuid.uuid4().hex
+                progress = {}
+                VERIFICATIONS[check_id] = progress
+                try:
+                    with LOCK:
+                        result = verify_usb_import(body['src'], body['dest'], u == '/api/delete-verified', progress)
+                    self.send_json(result)
+                finally:
+                    VERIFICATIONS.pop(check_id, None)
             elif u == '/api/delete':
-                paths = body.get('paths') or []
-                bad = [p for p in paths if not allowed_delete(p)]
-                if bad: return self.send_json({'error': 'Not allowed to delete: ' + ', '.join(bad)}, 400)
-                with LOCK: recycle(paths)
-                self.send_json({'ok': True, 'deleted': len(paths), 'permanent': any(is_usb(p) for p in paths)})
+                self.send_json(delete_paths(body.get('paths') or [], body.get('root')))
             elif u == '/api/import':
                 src = (body.get('src') or '').strip().strip('"')
                 job = start_import(src, body.get('name') or os.path.basename(src.rstrip('\\/')), date=body.get('date'),
@@ -746,12 +915,15 @@ class H(BaseHTTPRequestHandler):
                 IMPORT_SOURCES.add(src)
                 self.send_json(job)
             elif u == '/api/quit':                # a newer version is starting
-                if any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in list(JOBS.values())):
+                if bool(VERIFICATIONS) or any(j['state'] in ACTIVE for j in list(JOBS.values())):
                     return self.send_json({'error': 'busy'}, 409)
                 self.send_json({'ok': True})
                 threading.Timer(0.3, lambda: os._exit(0)).start()
             elif u == '/api/eject':
-                self.send_json({'ok': eject_drive(body.get('drive'))})
+                drive = body['drive']
+                with LOCK:
+                    require_idle([os.path.join(drive + os.sep, 'TeslaCam')])
+                    self.send_json({'ok': eject_drive(drive)})
             elif u == '/api/export':
                 out_dir = body.get('outDir') or os.path.join(LIBRARY, 'Exports')
                 self.send_json(start_export(body['segs'], out_dir, body.get('title') or 'Export',
@@ -765,6 +937,7 @@ class H(BaseHTTPRequestHandler):
                     subprocess.Popen(['explorer', '/select,', p] if os.path.isfile(p) else ['explorer', p])
                 self.send_json({'ok': True})
             else: self.send_error(404)
+        except ValueError as e: self.send_json({'error': str(e)}, 409)
         except Exception as e: self.send_json({'error': str(e)}, 500)
 
 def open_window(url):
@@ -835,7 +1008,7 @@ def idle_watchdog(limit=120):
     """Exe mode: quit when no dashboard page has pinged for `limit` seconds and nothing is copying/exporting."""
     while True:
         time.sleep(15)
-        busy = any(j['state'] in ('counting', 'copying', 'preparing', 'exporting') for j in list(JOBS.values()))
+        busy = bool(VERIFICATIONS) or any(j['state'] in ACTIVE for j in list(JOBS.values()))
         if not busy and time.time() - LAST_PING > limit:
             print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} No dashboard window open - exiting.'); os._exit(0)
 
